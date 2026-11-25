@@ -13,12 +13,13 @@ pub mod player;
 pub mod voice;
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::live::audio::{start_audio, AudioSource};
 use crate::live::keys::KeyTracker;
-use crate::live::voice::{WaveChoice, WAVES};
+use crate::live::voice::{Controls, WAVES};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 230;
@@ -35,9 +36,9 @@ const BLACK: u32 = 0x333333;
 const LIT: u32 = 0x4a90e2;
 
 /// Open the window and play `make`'s source from the keyboard until the
-/// window is closed or Escape is pressed. `wave` is written when a waveform
-/// button is clicked (or 1–5 pressed); the voice reads it.
-pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, wave: WaveChoice) -> anyhow::Result<()> {
+/// window is closed or Escape is pressed. The window writes `controls` (waveform
+/// buttons, 1–5, B); the voice reads them.
+pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>) -> anyhow::Result<()> {
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
     let _stream = start_audio(make, from_main)?;
 
@@ -46,8 +47,9 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, wave: WaveChoice) -> any
     let mut keys = KeyTracker::new();
     let mut pixels = vec![0u32; WIDTH * HEIGHT];
     let mut mouse_was_down = false;
+    let mut b_was_down = false;
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
-    println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw).");
+    println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off.");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let down = window.get_keys();
@@ -61,8 +63,13 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, wave: WaveChoice) -> any
         };
         mouse_was_down = mouse_down;
         if let Some(i) = number.or(clicked) {
-            wave.store(i, Ordering::Relaxed);
+            controls.wave.store(i, Ordering::Relaxed);
         }
+        let b_down = down.contains(&Key::B);
+        if b_down && !b_was_down {
+            controls.band_limited.fetch_xor(true, Ordering::Relaxed);
+        }
+        b_was_down = b_down;
 
         // A window that isn't focused never sees key-ups: release everything
         // rather than leave notes stuck on.
@@ -73,9 +80,10 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, wave: WaveChoice) -> any
             let _ = to_audio.push(ev);
         }
 
-        window.set_title(&format!("synth — octave {} (A = C{})", keys.octave(), keys.octave()));
+        let aa = if controls.band_limited.load(Ordering::Relaxed) { "band-limited" } else { "NAIVE (aliasing)" };
+        window.set_title(&format!("synth — octave {} (A = C{}) — {aa}", keys.octave(), keys.octave()));
         pixels.fill(BG);
-        draw_buttons(&mut pixels, wave.load(Ordering::Relaxed));
+        draw_buttons(&mut pixels, controls.wave.load(Ordering::Relaxed));
         draw_keyboard(&mut pixels, &down);
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }

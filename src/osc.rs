@@ -73,13 +73,44 @@
 //! width. Folding the saw around its midpoint gave a triangle, and rounding
 //! the triangle's corners with a diode network gave an approximate sine.
 //!
-//! ## The catch (for step 5)
+//! ## The catch: aliasing
 //!
-//! These shapes are "naive": computed exactly from the phase, with perfectly
-//! sharp corners. A perfectly sharp corner would need infinitely many
-//! harmonics, but digital audio can't hold anything above Nyquist. The
-//! excess folds back down as out-of-tune junk called **aliasing**. Low notes
-//! hide it, high notes expose it. Step 5 fixes it.
+//! The shapes above are "naive": computed exactly from the phase, with
+//! perfectly sharp corners. A perfectly sharp jump would need infinitely
+//! many harmonics, but digital audio can't hold anything above Nyquist (half
+//! the sample rate). Harmonics that should be above it don't vanish. They
+//! **fold back** down, mirrored around Nyquist: at 44.1 kHz, a harmonic that
+//! should be at 25 kHz lands at 44.1 − 25 = 19.1 kHz instead, and one at
+//! 50 kHz lands at 50 − 44.1 = 5.9 kHz.
+//!
+//! The folded tones are **aliases**, and the problem is that they aren't
+//! harmonics of the note: they fall between harmonics, out of tune with
+//! everything. As the note rises, real harmonics rise but aliases can move
+//! *down*, which is the eerie "wrong-way" whistling under high notes. Low
+//! notes hide it (their harmonics are tiny by the time they reach Nyquist);
+//! high notes expose it.
+//!
+//! Analog oscillators never had this problem: a circuit isn't sampled, and
+//! its edges are never perfectly sharp anyway.
+//!
+//! ## The fix: PolyBLEP
+//!
+//! The aliasing comes entirely from the jumps (the saw's drop, the square's
+//! two edges). The straight and flat parts are harmless. So we keep the
+//! naive shape and only repair the samples right next to each jump.
+//!
+//! A perfectly band-limited jump (one with no harmonics above Nyquist)
+//! isn't a sharp step: it's a slightly smoothed one. The difference between
+//! the sharp step and that smooth one is called a **BLEP** (band-limited
+//! step). Adding a BLEP at each jump turns a sharp edge into a band-limited
+//! one. The true BLEP shape is costly to compute, so **PolyBLEP** stands in
+//! a small polynomial (two parabolas) that covers just one sample either
+//! side of the jump. It's not perfect, but it removes most of the aliasing
+//! for almost no work.
+//!
+//! The triangle stays naive: it has no jumps, only corners, and its
+//! harmonics fade so fast (1/n²) that its aliasing is already quiet. The
+//! sine has no harmonics at all.
 
 use std::f32::consts::TAU;
 
@@ -144,8 +175,7 @@ pub struct Osc {
     phase: f32,
     freq: Freq,
     wave: Waveform,
-    /// Whether to suppress aliasing. Not implemented until step 5; for now
-    /// every oscillator is naive regardless.
+    /// Whether to smooth the jumps with PolyBLEP to suppress aliasing.
     band_limited: bool,
 }
 
@@ -172,17 +202,64 @@ impl Osc {
     pub fn set_wave(&mut self, wave: Waveform) {
         self.wave = wave;
     }
+
+    /// Switch PolyBLEP on or off mid-flight, to compare by ear.
+    pub fn set_band_limited(&mut self, on: bool) {
+        self.band_limited = on;
+    }
 }
 
 impl Signal for Osc {
     fn next(&mut self, ctx: &Ctx) -> f32 {
-        let _ = self.band_limited; // step 5
-        let out = self.wave.naive(self.phase);
+        // How far the phase moves per sample. Also how wide (in phase) one
+        // sample is, which is how wide the PolyBLEP correction must be.
+        let dt = (self.freq.hz(ctx) / ctx.sample_rate).abs().min(0.5);
+        let p = self.phase;
+        let naive = self.wave.naive(p);
+        let out = if !self.band_limited {
+            naive
+        } else {
+            match self.wave {
+                Waveform::Sine | Waveform::Triangle => naive,
+                // The saw drops from +1 to −1 halfway through the cycle (see
+                // `Waveform::naive`), so measure phase from that drop.
+                Waveform::Saw => naive - poly_blep((p + 0.5).fract(), dt),
+                // A pulse jumps up at phase 0 and down at phase `width`;
+                // smooth each edge in its own direction.
+                Waveform::Square { width } => {
+                    let w = width.clamp(0.01, 0.99);
+                    naive + poly_blep(p, dt) - poly_blep((p - w + 1.0).fract(), dt)
+                }
+            }
+        };
         // Advance, then wrap back into [0, 1). `floor` rather than `-= 1.0`
         // so a frequency above the sample rate can't leave phase out of range.
         self.phase += self.freq.hz(ctx) / ctx.sample_rate;
         self.phase -= self.phase.floor();
         out
+    }
+}
+
+/// The PolyBLEP correction for an upward jump of size 2 (from −1 to +1)
+/// that happened at phase 0.
+///
+/// `t` is the current phase measured from the jump, `dt` the phase step per
+/// sample. Only the sample just before the jump (`t > 1 − dt`, about to wrap)
+/// and the sample just after (`t < dt`) get a correction; everywhere else
+/// it's 0. Each side is a parabola that starts at 0 away from the jump and
+/// reaches ±1 at the jump itself, which turns the instant step into a short
+/// smooth ramp across those two samples.
+fn poly_blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        // Just after the jump: x runs 0 → 1 across the sample.
+        let x = t / dt;
+        2.0 * x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        // Just before the jump: x runs −1 → 0 as we approach it.
+        let x = (t - 1.0) / dt;
+        x * x + 2.0 * x + 1.0
+    } else {
+        0.0
     }
 }
 
@@ -254,6 +331,57 @@ mod tests {
         o.set_wave(Waveform::Square { width: 0.5 });
         assert_eq!(o.next(&ctx), 1.0, "square is high in the first half of the cycle");
         assert!((o.phase - 0.25).abs() < 0.01, "phase carried on: {}", o.phase);
+    }
+
+    /// Total power (in dB) of everything that *isn't* a true harmonic of `f0`:
+    /// every bin more than 20 Hz from a multiple of `f0`. A perfect
+    /// band-limited wave has nothing there; aliasing is exactly what lands there.
+    fn alias_power_db(samples: &[f32], f0: f32, rate: f32) -> f32 {
+        let power: f32 = crate::plot::spectrum_db(samples, rate)
+            .into_iter()
+            .filter(|&(hz, _)| {
+                let off = hz % f0;
+                off.min(f0 - off) > 20.0
+            })
+            .map(|(_, db)| 10f32.powf(db / 10.0))
+            .sum();
+        10.0 * power.log10()
+    }
+
+    fn naive_vs_band_limited(wave: Waveform) -> (f32, f32) {
+        let ctx = Ctx::new(44_100.0);
+        let naive = render(&mut osc(wave, Freq::Hz(3000.0)).naive(), &ctx, 1.0);
+        let bl = render(&mut osc(wave, Freq::Hz(3000.0)), &ctx, 1.0);
+        (alias_power_db(&naive, 3000.0, 44_100.0), alias_power_db(&bl, 3000.0, 44_100.0))
+    }
+
+    #[test]
+    fn polyblep_saw_aliases_less() {
+        let (naive, bl) = naive_vs_band_limited(Waveform::Saw);
+        assert!(bl <= naive - 10.0, "alias power: naive {naive:.1} dB, band-limited {bl:.1} dB");
+    }
+
+    #[test]
+    fn polyblep_square_aliases_less() {
+        let (naive, bl) = naive_vs_band_limited(Waveform::Square { width: 0.5 });
+        assert!(bl <= naive - 10.0, "alias power: naive {naive:.1} dB, band-limited {bl:.1} dB");
+    }
+
+    #[test]
+    fn polyblep_pulse_aliases_less() {
+        let (naive, bl) = naive_vs_band_limited(Waveform::Square { width: 0.2 });
+        assert!(bl <= naive - 10.0, "alias power: naive {naive:.1} dB, band-limited {bl:.1} dB");
+    }
+
+    #[test]
+    fn band_limited_keeps_pitch_and_level() {
+        for wave in [Waveform::Saw, Waveform::Square { width: 0.5 }] {
+            let s = render(&mut osc(wave, Freq::Hz(440.0)), &Ctx::new(48_000.0), 1.0);
+            let n = zero_crossings(&s);
+            assert!((878..=882).contains(&n), "{wave:?}: {n} crossings");
+            let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!((0.95..=1.05).contains(&peak), "{wave:?}: peak {peak}");
+        }
     }
 
     #[test]

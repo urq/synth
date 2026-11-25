@@ -1,11 +1,13 @@
 //! The synth command line.
 
+use std::sync::Arc;
+
 use clap::{Parser, Subcommand};
 
 use synth::live::{
     self,
     player::SimplePlayer,
-    voice::{playground_voice, WaveChoice},
+    voice::{playground_voice, Controls},
 };
 
 #[derive(Parser)]
@@ -24,9 +26,9 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Play => {
-            let wave = WaveChoice::new(4.into()); // start on the saw
-            let for_voice = wave.clone();
-            live::run(move |rate| SimplePlayer::new(playground_voice(for_voice), rate), wave)
+            let controls = Arc::new(Controls::default());
+            let for_voice = controls.clone();
+            live::run(move |rate| SimplePlayer::new(playground_voice(for_voice), rate), controls)
         }
     }
 }
