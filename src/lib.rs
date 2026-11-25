@@ -3,5 +3,6 @@
 //! Start with [`signal`], the idea everything else rests on, then [`osc`].
 
 pub mod osc;
+pub mod plot;
 pub mod render;
 pub mod signal;
