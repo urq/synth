@@ -5,6 +5,10 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+cpal = "0.18.2"
 hound = "3.5.1"
+minifb = "0.29.0"
 plotters = "0.3.7"
+rtrb = "0.4.1"
 rustfft = "6.4.1"
