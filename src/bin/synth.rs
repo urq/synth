@@ -2,7 +2,11 @@
 
 use clap::{Parser, Subcommand};
 
-use synth::live::{self, player::SimplePlayer, voice::playground_voice};
+use synth::live::{
+    self,
+    player::SimplePlayer,
+    voice::{playground_voice, WaveChoice},
+};
 
 #[derive(Parser)]
 #[command(about = "A subtractive synthesizer built from first principles")]
@@ -19,6 +23,10 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::Play => live::run(|rate| SimplePlayer::new(playground_voice(), rate)),
+        Command::Play => {
+            let wave = WaveChoice::new(4.into()); // start on the saw
+            let for_voice = wave.clone();
+            live::run(move |rate| SimplePlayer::new(playground_voice(for_voice), rate), wave)
+        }
     }
 }

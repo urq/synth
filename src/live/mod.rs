@@ -2,8 +2,8 @@
 //!
 //! Two threads cooperate:
 //!
-//! - the **main thread** owns the window, reads the keyboard ~60 times a
-//!   second, and turns key changes into note events;
+//! - the **main thread** owns the window, reads the keyboard and mouse ~60
+//!   times a second, and turns changes into note events and settings;
 //! - the **audio thread** (see [`audio`]) receives those events and makes
 //!   sound, without ever waiting on the main thread.
 
@@ -12,19 +12,32 @@ pub mod keys;
 pub mod player;
 pub mod voice;
 
-use minifb::{Key, Window, WindowOptions};
+use std::sync::atomic::Ordering;
+
+use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::live::audio::{start_audio, AudioSource};
 use crate::live::keys::KeyTracker;
+use crate::live::voice::{WaveChoice, WAVES};
 
 const WIDTH: usize = 640;
-const HEIGHT: usize = 160;
+const HEIGHT: usize = 230;
+/// Height of the waveform button row at the top; the piano sits below it.
+const BUTTONS_H: usize = 60;
 /// Room for far more events than a person can produce between batches.
 const EVENT_QUEUE: usize = 1024;
 
+const BG: u32 = 0x1e1e1e;
+const PANEL: u32 = 0x2c2c2c;
+const INK: u32 = 0xd8d8d8;
+const WHITE: u32 = 0xeeeeee;
+const BLACK: u32 = 0x333333;
+const LIT: u32 = 0x4a90e2;
+
 /// Open the window and play `make`'s source from the keyboard until the
-/// window is closed or Escape is pressed.
-pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A) -> anyhow::Result<()> {
+/// window is closed or Escape is pressed. `wave` is written when a waveform
+/// button is clicked (or 1–5 pressed); the voice reads it.
+pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, wave: WaveChoice) -> anyhow::Result<()> {
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
     let _stream = start_audio(make, from_main)?;
 
@@ -32,19 +45,38 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A) -> anyhow::Result<()> {
     window.set_target_fps(60);
     let mut keys = KeyTracker::new();
     let mut pixels = vec![0u32; WIDTH * HEIGHT];
+    let mut mouse_was_down = false;
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
+    println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw).");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
+        let down = window.get_keys();
+
+        // Waveform: number keys, or a fresh left click on a button.
+        let number = [Key::Key1, Key::Key2, Key::Key3, Key::Key4, Key::Key5].iter().position(|k| down.contains(k));
+        let mouse_down = window.get_mouse_down(MouseButton::Left);
+        let clicked = match window.get_mouse_pos(MouseMode::Discard) {
+            Some((x, y)) if mouse_down && !mouse_was_down => button_at(x, y),
+            _ => None,
+        };
+        mouse_was_down = mouse_down;
+        if let Some(i) = number.or(clicked) {
+            wave.store(i, Ordering::Relaxed);
+        }
+
         // A window that isn't focused never sees key-ups: release everything
         // rather than leave notes stuck on.
-        let events = if has_focus(&window) { keys.update(&window.get_keys()) } else { keys.release_all() };
+        let events = if has_focus(&window) { keys.update(&down) } else { keys.release_all() };
         for ev in events {
             // Only fails if the queue is full, which would need >1000 key
             // changes inside one frame; dropping one is harmless.
             let _ = to_audio.push(ev);
         }
+
         window.set_title(&format!("synth — octave {} (A = C{})", keys.octave(), keys.octave()));
-        draw_keyboard(&mut pixels, &window.get_keys());
+        pixels.fill(BG);
+        draw_buttons(&mut pixels, wave.load(Ordering::Relaxed));
+        draw_keyboard(&mut pixels, &down);
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
     Ok(())
@@ -61,27 +93,77 @@ fn has_focus(window: &Window) -> bool {
     if cfg!(target_os = "macos") { true } else { window.is_active() }
 }
 
+/// Which waveform button, if any, is at window position (x, y).
+fn button_at(x: f32, y: f32) -> Option<usize> {
+    if x < 0.0 || y < 0.0 || y >= BUTTONS_H as f32 {
+        return None;
+    }
+    let i = (x / (WIDTH as f32 / WAVES.len() as f32)) as usize;
+    (i < WAVES.len()).then_some(i)
+}
+
+/// Fill a rectangle, clipped to the window.
+fn fill(pixels: &mut [u32], x0: usize, x1: usize, y0: usize, y1: usize, color: u32) {
+    for y in y0..y1.min(HEIGHT) {
+        pixels[y * WIDTH + x0.min(WIDTH)..y * WIDTH + x1.min(WIDTH)].fill(color);
+    }
+}
+
+/// One button per waveform, each showing two cycles of its own shape
+/// (minifb can't draw text, so the picture is the label).
+fn draw_buttons(pixels: &mut [u32], selected: usize) {
+    let w = WIDTH / WAVES.len();
+    for (i, wave) in WAVES.iter().enumerate() {
+        let (x0, x1) = (i * w + 4, (i + 1) * w - 4);
+        let (bg, ink) = if i == selected { (LIT, WHITE) } else { (PANEL, INK) };
+        fill(pixels, x0, x1, 8, BUTTONS_H - 4, bg);
+
+        // Trace the wave, joining each column to the last with a vertical
+        // run so jumps (square, saw) draw as edges rather than gaps.
+        let (gx0, gx1) = (x0 + 14, x1 - 14);
+        let (mid, amp) = ((8 + BUTTONS_H - 4) as f32 / 2.0, 14.0);
+        let mut prev: Option<usize> = None;
+        for x in gx0..gx1 {
+            let phase = 2.0 * (x - gx0) as f32 / (gx1 - gx0) as f32;
+            let y = (mid - wave.naive(phase.fract()) * amp).round() as usize;
+            let (a, b) = match prev { Some(p) => (p.min(y), p.max(y)), None => (y, y) };
+            fill(pixels, x, x + 2, a, b + 2, ink);
+            prev = Some(y);
+        }
+    }
+}
+
 /// A tiny piano picture of the playing keys, lit while held.
 fn draw_keyboard(pixels: &mut [u32], down: &[Key]) {
-    const BG: u32 = 0x1e1e1e;
-    const WHITE: u32 = 0xeeeeee;
-    const BLACK: u32 = 0x333333;
-    const LIT: u32 = 0x4a90e2;
     let whites = [Key::A, Key::S, Key::D, Key::F, Key::G, Key::H, Key::J, Key::K];
     // Each black key sits on the boundary after this many white keys.
     let blacks = [(Key::W, 1), (Key::E, 2), (Key::T, 4), (Key::Y, 5), (Key::U, 6)];
     let key_w = WIDTH / whites.len();
-    let fill = |pixels: &mut [u32], x0: usize, x1: usize, y1: usize, color: u32| {
-        for y in 10..y1 {
-            pixels[y * WIDTH + x0..y * WIDTH + x1].fill(color);
-        }
-    };
-    pixels.fill(BG);
+    let (top, bottom) = (BUTTONS_H + 8, HEIGHT - 10);
+    let black_bottom = top + (bottom - top) * 3 / 5;
     for (i, k) in whites.iter().enumerate() {
-        fill(pixels, i * key_w + 2, (i + 1) * key_w - 2, HEIGHT - 10, if down.contains(k) { LIT } else { WHITE });
+        let color = if down.contains(k) { LIT } else { WHITE };
+        fill(pixels, i * key_w + 2, (i + 1) * key_w - 2, top, bottom, color);
     }
     for (k, after) in blacks {
         let mid = after * key_w;
-        fill(pixels, mid - key_w / 3, mid + key_w / 3, HEIGHT * 3 / 5, if down.contains(&k) { LIT } else { BLACK });
+        let color = if down.contains(&k) { LIT } else { BLACK };
+        fill(pixels, mid - key_w / 3, mid + key_w / 3, top, black_bottom, color);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicks_map_to_buttons() {
+        let w = WIDTH as f32 / WAVES.len() as f32;
+        assert_eq!(button_at(w * 0.5, 20.0), Some(0));
+        assert_eq!(button_at(w * 2.5, 20.0), Some(2));
+        assert_eq!(button_at(w * 4.5, 20.0), Some(4));
+        assert_eq!(button_at(w * 0.5, BUTTONS_H as f32 + 5.0), None, "below the buttons is the piano");
+        assert_eq!(button_at(-1.0, 20.0), None);
+    }
+}
+

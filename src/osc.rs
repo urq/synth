@@ -121,7 +121,7 @@ pub enum Waveform {
 impl Waveform {
     /// The naive shape: the exact value at this phase, sharp corners and all.
     /// Every shape starts at 0 and rises, so they line up when compared.
-    fn naive(self, phase: f32) -> f32 {
+    pub fn naive(self, phase: f32) -> f32 {
         match self {
             Waveform::Sine => (TAU * phase).sin(),
             // Shifting the phase by ¼ makes the triangle start at 0 going up,
@@ -164,6 +164,13 @@ impl Osc {
     /// hearing what band-limiting fixes.
     pub fn naive(self) -> Self {
         Self { band_limited: false, ..self }
+    }
+
+    /// Change shape mid-flight. The phase carries on, so the switch lands
+    /// at the same point in the cycle, like flipping the waveform switch on
+    /// an analog oscillator.
+    pub fn set_wave(&mut self, wave: Waveform) {
+        self.wave = wave;
     }
 }
 
@@ -235,6 +242,18 @@ mod tests {
             let (hz, _) = spec.into_iter().fold((0.0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
             assert!((hz - 440.0).abs() <= 2.0, "{wave:?}: loudest at {hz} Hz");
         }
+    }
+
+    #[test]
+    fn set_wave_switches_shape_without_resetting_phase() {
+        let ctx = Ctx::new(48_000.0);
+        let mut o = osc(Waveform::Sine, Freq::Hz(100.0)).naive();
+        for _ in 0..120 {
+            o.next(&ctx); // a quarter cycle in: phase 0.25
+        }
+        o.set_wave(Waveform::Square { width: 0.5 });
+        assert_eq!(o.next(&ctx), 1.0, "square is high in the first half of the cycle");
+        assert!((o.phase - 0.25).abs() < 0.01, "phase carried on: {}", o.phase);
     }
 
     #[test]
