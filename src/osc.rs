@@ -29,6 +29,57 @@
 //! A sine is the purest possible tone: a single frequency with no overtones.
 //! It sounds soft and flute-like, and it's the building block every other
 //! sound can be described in terms of.
+//!
+//! ## Harmonics: why the other shapes sound brighter
+//!
+//! Any repeating wave at frequency *f* is secretly a stack of sines at
+//! *f*, 2*f*, 3*f*, 4*f*… called **harmonics** (or overtones, or partials).
+//! The first one, *f* itself, is the **fundamental**; it's the pitch you
+//! hear. The rest don't change the pitch, they change the *color*. The shape
+//! of a wave and the recipe of its harmonics are the same information seen
+//! two ways: the waveform plot shows one, the spectrum plot the other.
+//!
+//! | shape    | which harmonics | how strong is the nth | sounds like            |
+//! |----------|-----------------|-----------------------|------------------------|
+//! | sine     | only the 1st    | —                     | pure, soft, flute      |
+//! | triangle | odd only        | 1/n²                  | mellow, a bit hollow   |
+//! | square   | odd only        | 1/n                   | hollow, woody, clarinet|
+//! | saw      | all of them     | 1/n                   | bright, buzzy, brassy  |
+//!
+//! "1/n" means the 3rd harmonic is ⅓ as strong as the fundamental, the 5th
+//! is ⅕, and so on: they fade slowly, so a saw or square stays bright far up
+//! the spectrum. "1/n²" fades much faster (the 3rd is 1/9, the 5th 1/25), so
+//! a triangle sounds almost like a sine with a little edge. The sharper the
+//! corners in a waveform, the more high harmonics it takes to draw them.
+//!
+//! A **pulse** wave is a square that's "up" for less than half the cycle.
+//! The narrower the pulse, the thinner and more nasal it sounds; at exactly
+//! half (a true square), the even harmonics cancel out, which is the source
+//! of the hollow sound.
+//!
+//! ## Why this matters for a subtractive synth
+//!
+//! A filter can only remove what's there. A sine gives it nothing to work
+//! with; a saw gives it a full set of harmonics to carve. That's why the
+//! classic subtractive patch starts with a saw or square: bright raw
+//! material, then the filter sculpts it.
+//!
+//! ## How the analog circuits made them
+//!
+//! The capacitor's charge-and-reset ramp described above *is* a sawtooth, so
+//! analog oscillators produced a saw natively. A **comparator** (a circuit
+//! that outputs high when its input is above a threshold, low otherwise)
+//! turned the saw into a pulse, and moving that threshold changed the pulse
+//! width. Folding the saw around its midpoint gave a triangle, and rounding
+//! the triangle's corners with a diode network gave an approximate sine.
+//!
+//! ## The catch (for step 5)
+//!
+//! These shapes are "naive": computed exactly from the phase, with perfectly
+//! sharp corners. A perfectly sharp corner would need infinitely many
+//! harmonics, but digital audio can't hold anything above Nyquist. The
+//! excess folds back down as out-of-tune junk called **aliasing**. Low notes
+//! hide it, high notes expose it. Step 5 fixes it.
 
 use std::f32::consts::TAU;
 
@@ -55,22 +106,71 @@ impl Freq {
     }
 }
 
-/// A sine-wave oscillator.
+/// The shape an oscillator draws from its phase.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Waveform {
+    Sine,
+    Triangle,
+    Saw,
+    /// `width` is the fraction of each cycle spent high: 0.5 is a square,
+    /// smaller values give thinner pulses. Clamped to 0.01..=0.99, since a
+    /// pulse that's always high or always low is silence.
+    Square { width: f32 },
+}
+
+impl Waveform {
+    /// The naive shape: the exact value at this phase, sharp corners and all.
+    /// Every shape starts at 0 and rises, so they line up when compared.
+    fn naive(self, phase: f32) -> f32 {
+        match self {
+            Waveform::Sine => (TAU * phase).sin(),
+            // Shifting the phase by ¼ makes the triangle start at 0 going up,
+            // like the sine: 0 → 1 at ¼, back to 0 at ½, −1 at ¾.
+            Waveform::Triangle => 1.0 - 4.0 * ((phase + 0.25).fract() - 0.5).abs(),
+            // A straight ramp from −1 to +1, then a sudden drop: the capacitor.
+            // Offset by ½ so it crosses 0 at the start of the cycle.
+            Waveform::Saw => 2.0 * (phase + 0.5).fract() - 1.0,
+            Waveform::Square { width } => {
+                if phase < width.clamp(0.01, 0.99) { 1.0 } else { -1.0 }
+            }
+        }
+    }
+}
+
+/// An oscillator: a phase accumulator feeding a waveform.
 #[derive(Debug, Clone)]
-pub struct Sine {
+pub struct Osc {
     /// Position within the current cycle, always in `[0, 1)`.
     phase: f32,
     freq: Freq,
+    wave: Waveform,
+    /// Whether to suppress aliasing. Not implemented until step 5; for now
+    /// every oscillator is naive regardless.
+    band_limited: bool,
 }
 
-/// A sine wave at the given frequency, starting at phase 0.
-pub fn sine(freq: Freq) -> Sine {
-    Sine { phase: 0.0, freq }
+/// An oscillator drawing `wave` at `freq`, starting at phase 0.
+pub fn osc(wave: Waveform, freq: Freq) -> Osc {
+    Osc { phase: 0.0, freq, wave, band_limited: true }
 }
 
-impl Signal for Sine {
+/// Shorthand for `osc(Waveform::Sine, freq)`.
+pub fn sine(freq: Freq) -> Osc {
+    osc(Waveform::Sine, freq)
+}
+
+impl Osc {
+    /// Use the exact, sharp-cornered shape, aliasing and all. Useful for
+    /// hearing what band-limiting fixes.
+    pub fn naive(self) -> Self {
+        Self { band_limited: false, ..self }
+    }
+}
+
+impl Signal for Osc {
     fn next(&mut self, ctx: &Ctx) -> f32 {
-        let out = (TAU * self.phase).sin();
+        let _ = self.band_limited; // step 5
+        let out = self.wave.naive(self.phase);
         // Advance, then wrap back into [0, 1). `floor` rather than `-= 1.0`
         // so a frequency above the sample rate can't leave phase out of range.
         self.phase += self.freq.hz(ctx) / ctx.sample_rate;
@@ -100,6 +200,41 @@ mod tests {
     fn sine_has_correct_pitch_48k() {
         let n = crossings_at(48_000.0);
         assert!((878..=882).contains(&n), "got {n} crossings");
+    }
+
+    fn one_second(wave: Waveform, hz: f32) -> Vec<f32> {
+        render(&mut osc(wave, Freq::Hz(hz)).naive(), &Ctx::new(48_000.0), 1.0)
+    }
+
+    #[test]
+    fn saw_ramps_up_and_resets() {
+        let s = one_second(Waveform::Saw, 100.0);
+        let resets = s.windows(2).filter(|w| w[1] < w[0]).count();
+        assert!((99..=101).contains(&resets), "{resets} resets, expected one per cycle (100)");
+    }
+
+    #[test]
+    fn square_duty_cycle() {
+        let s = one_second(Waveform::Square { width: 0.25 }, 100.0);
+        let high = s.iter().filter(|&&x| x > 0.0).count() as f32 / s.len() as f32;
+        assert!((0.24..=0.26).contains(&high), "high {:.1}% of the time", high * 100.0);
+    }
+
+    #[test]
+    fn triangle_peaks_at_unit() {
+        let s = one_second(Waveform::Triangle, 100.0);
+        let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!((0.99..=1.0).contains(&peak), "peak {peak}");
+    }
+
+    #[test]
+    fn waveforms_have_correct_pitch() {
+        use crate::plot::spectrum_db;
+        for wave in [Waveform::Sine, Waveform::Triangle, Waveform::Saw, Waveform::Square { width: 0.5 }] {
+            let spec = spectrum_db(&one_second(wave, 440.0), 48_000.0);
+            let (hz, _) = spec.into_iter().fold((0.0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
+            assert!((hz - 440.0).abs() <= 2.0, "{wave:?}: loudest at {hz} Hz");
+        }
     }
 
     #[test]
