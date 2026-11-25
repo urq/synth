@@ -32,12 +32,12 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A) -> anyhow::Result<()> {
     window.set_target_fps(60);
     let mut keys = KeyTracker::new();
     let mut pixels = vec![0u32; WIDTH * HEIGHT];
-    println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Esc: quit.");
+    println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         // A window that isn't focused never sees key-ups: release everything
         // rather than leave notes stuck on.
-        let events = if window.is_active() { keys.update(&window.get_keys()) } else { keys.release_all() };
+        let events = if has_focus(&window) { keys.update(&window.get_keys()) } else { keys.release_all() };
         for ev in events {
             // Only fails if the queue is full, which would need >1000 key
             // changes inside one frame; dropping one is harmless.
@@ -48,6 +48,17 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A) -> anyhow::Result<()> {
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
     Ok(())
+}
+
+/// Whether the window is receiving keyboard input.
+///
+/// On macOS, minifb 0.29's `is_active()` is unusable: it reports the opposite
+/// of its internal flag, and that flag tracks "main window within our app"
+/// rather than "our app is in front", so it never notices switching apps.
+/// We assume focus there; a note stuck by switching apps mid-press is cleared
+/// by tapping its key again or pressing Space.
+fn has_focus(window: &Window) -> bool {
+    if cfg!(target_os = "macos") { true } else { window.is_active() }
 }
 
 /// A tiny piano picture of the playing keys, lit while held.

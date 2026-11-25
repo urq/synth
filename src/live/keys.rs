@@ -9,7 +9,8 @@
 //!  C D E F G A B C
 //! ```
 //!
-//! `Z` and `X` shift down and up an octave. The window tells us which keys
+//! `Z` and `X` shift down and up an octave. `Space` releases every note, a
+//! "panic button" for a note left stuck on. The window tells us which keys
 //! are down *right now*, once per frame; comparing with the previous frame
 //! gives presses and releases, and holding a key (which would otherwise
 //! auto-repeat) produces nothing new.
@@ -89,6 +90,10 @@ impl KeyTracker {
 
         for &key in now_down.iter().filter(|k| !self.down.contains(k)) {
             match key {
+                Key::Space => {
+                    let silenced = std::mem::take(&mut self.sounding);
+                    events.extend(silenced.into_keys().map(|key| NoteEvent::Off { key }));
+                }
                 Key::Z => self.octave = (self.octave - 1).max(*OCTAVES.start()),
                 Key::X => self.octave = (self.octave + 1).min(*OCTAVES.end()),
                 _ => {
@@ -164,6 +169,17 @@ mod tests {
         t.update(&[Key::A, Key::D]);
         assert_eq!(t.release_all(), vec![NoteEvent::Off { key: 60 }, NoteEvent::Off { key: 64 }]);
         assert_eq!(t.release_all(), vec![]);
+    }
+
+    #[test]
+    fn space_releases_everything() {
+        let mut t = KeyTracker::new();
+        t.update(&[Key::A, Key::D]);
+        assert_eq!(t.update(&[Key::A, Key::D, Key::Space]), vec![NoteEvent::Off { key: 60 }, NoteEvent::Off { key: 64 }]);
+        // Still-held keys don't restart until pressed again.
+        assert_eq!(t.update(&[Key::A, Key::D]), vec![]);
+        assert_eq!(t.update(&[]), vec![]);
+        assert_eq!(t.update(&[Key::A]), vec![on(60)]);
     }
 
     #[test]
