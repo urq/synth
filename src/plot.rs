@@ -134,13 +134,13 @@ fn plot_err(e: impl std::fmt::Display) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::osc::{sine, Freq};
+    use crate::osc::sine;
     use crate::render::render;
     use crate::signal::Ctx;
 
     #[test]
     fn spectrum_peak_at_sine_freq() {
-        let s = render(&mut sine(Freq::Hz(1000.0)), &Ctx::new(48_000.0), 1.0);
+        let s = render(&mut sine(1000.0), &Ctx::new(48_000.0), 1.0);
         let spec = spectrum_db(&s, 48_000.0);
         let (peak_hz, _) = spec.iter().copied().fold((0.0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
         assert!((peak_hz - 1000.0).abs() <= 2.0, "peak at {peak_hz} Hz");

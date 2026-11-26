@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use synth::osc::{osc, Freq, Waveform};
+use synth::osc::{osc, Waveform};
 use synth::plot::{plot_spectrum, plot_waveform, spectrum_db};
 use synth::render::{render, write_wav};
 use synth::signal::Ctx;
@@ -31,7 +31,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut all = Vec::new();
     for (name, wave) in shapes {
-        let samples = render(&mut osc(wave, Freq::Hz(HZ)).naive(), &Ctx::new(RATE), 1.0);
+        let samples = render(&mut osc(wave, HZ).naive(), &Ctx::new(RATE), 1.0);
 
         write_wav(Path::new(&format!("out/03/{name}.wav")), &scaled(&samples), RATE as u32)?;
         // 10 ms ≈ 2.2 cycles at 220 Hz.

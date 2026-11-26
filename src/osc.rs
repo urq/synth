@@ -116,27 +116,6 @@ use std::f32::consts::TAU;
 
 use crate::signal::{Ctx, Signal};
 
-/// Where an oscillator gets its pitch from.
-///
-/// Temporary: once we have combinators, any signal will be able to drive
-/// pitch, so modulation (vibrato, glide) falls out for free.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Freq {
-    /// Follow the note being played (`ctx.freq`).
-    Note,
-    /// A fixed frequency in Hz.
-    Hz(f32),
-}
-
-impl Freq {
-    fn hz(self, ctx: &Ctx) -> f32 {
-        match self {
-            Freq::Note => ctx.freq,
-            Freq::Hz(hz) => hz,
-        }
-    }
-}
-
 /// The shape an oscillator draws from its phase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Waveform {
@@ -169,27 +148,50 @@ impl Waveform {
 }
 
 /// An oscillator: a phase accumulator feeding a waveform.
+///
+/// `F` is where the pitch comes from: any signal producing a frequency in
+/// Hz. A plain number gives a fixed pitch (`sine(440.0)`), [`note`] follows
+/// the keyboard (`saw(note())`), and anything built from those (a detuned
+/// note, a note wobbled by an LFO, a gliding note) works the same way.
+/// Modulating pitch is just plugging a moving signal into `F`.
+///
+/// [`note`]: crate::signal::note
 #[derive(Debug, Clone)]
-pub struct Osc {
+pub struct Osc<F> {
     /// Position within the current cycle, always in `[0, 1)`.
     phase: f32,
-    freq: Freq,
+    freq: F,
     wave: Waveform,
     /// Whether to smooth the jumps with PolyBLEP to suppress aliasing.
     band_limited: bool,
 }
 
-/// An oscillator drawing `wave` at `freq`, starting at phase 0.
-pub fn osc(wave: Waveform, freq: Freq) -> Osc {
+/// An oscillator drawing `wave` at `freq` Hz, starting at phase 0.
+pub fn osc<F: Signal>(wave: Waveform, freq: F) -> Osc<F> {
     Osc { phase: 0.0, freq, wave, band_limited: true }
 }
 
-/// Shorthand for `osc(Waveform::Sine, freq)`.
-pub fn sine(freq: Freq) -> Osc {
+/// A sine wave at `freq` Hz.
+pub fn sine<F: Signal>(freq: F) -> Osc<F> {
     osc(Waveform::Sine, freq)
 }
 
-impl Osc {
+/// A triangle wave at `freq` Hz.
+pub fn triangle<F: Signal>(freq: F) -> Osc<F> {
+    osc(Waveform::Triangle, freq)
+}
+
+/// A band-limited sawtooth at `freq` Hz.
+pub fn saw<F: Signal>(freq: F) -> Osc<F> {
+    osc(Waveform::Saw, freq)
+}
+
+/// A band-limited square wave (pulse width 0.5) at `freq` Hz.
+pub fn square<F: Signal>(freq: F) -> Osc<F> {
+    osc(Waveform::Square { width: 0.5 }, freq)
+}
+
+impl<F> Osc<F> {
     /// Use the exact, sharp-cornered shape, aliasing and all. Useful for
     /// hearing what band-limiting fixes.
     pub fn naive(self) -> Self {
@@ -209,11 +211,14 @@ impl Osc {
     }
 }
 
-impl Signal for Osc {
+impl<F: Signal> Signal for Osc<F> {
     fn next(&mut self, ctx: &Ctx) -> f32 {
+        // Read the frequency exactly once per sample: it may be a signal
+        // with its own state (an LFO, a glide) that advances when read.
+        let step = self.freq.next(ctx) / ctx.sample_rate;
         // How far the phase moves per sample. Also how wide (in phase) one
         // sample is, which is how wide the PolyBLEP correction must be.
-        let dt = (self.freq.hz(ctx) / ctx.sample_rate).abs().min(0.5);
+        let dt = step.abs().min(0.5);
         let p = self.phase;
         let naive = self.wave.naive(p);
         let out = if !self.band_limited {
@@ -234,7 +239,7 @@ impl Signal for Osc {
         };
         // Advance, then wrap back into [0, 1). `floor` rather than `-= 1.0`
         // so a frequency above the sample rate can't leave phase out of range.
-        self.phase += self.freq.hz(ctx) / ctx.sample_rate;
+        self.phase += step;
         self.phase -= self.phase.floor();
         out
     }
@@ -263,14 +268,36 @@ fn poly_blep(t: f32, dt: f32) -> f32 {
     }
 }
 
+/// `freq` shifted by `octaves` octaves: `freq × 2^octaves`.
+///
+/// Octaves rather than Hz because pitch is heard as ratios: +1 is always an
+/// octave up, +1/12 a semitone, whatever the note. Plug a slow signal into
+/// `octaves` and you get vibrato that sounds equally deep on every note.
+pub fn transpose<F: Signal, O: Signal>(freq: F, octaves: O) -> Transpose<F, O> {
+    Transpose { freq, octaves }
+}
+
+/// See [`transpose`].
+#[derive(Debug, Clone)]
+pub struct Transpose<F, O> {
+    freq: F,
+    octaves: O,
+}
+
+impl<F: Signal, O: Signal> Signal for Transpose<F, O> {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        self.freq.next(ctx) * self.octaves.next(ctx).exp2()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::render::render;
-    use crate::signal::{testutil::zero_crossings, Ctx};
+    use crate::signal::{note, testutil::zero_crossings, Ctx, SignalExt};
 
     fn crossings_at(sample_rate: f32) -> usize {
-        let out = render(&mut sine(Freq::Hz(440.0)), &Ctx::new(sample_rate), 1.0);
+        let out = render(&mut sine(440.0), &Ctx::new(sample_rate), 1.0);
         zero_crossings(&out)
     }
 
@@ -287,7 +314,7 @@ mod tests {
     }
 
     fn one_second(wave: Waveform, hz: f32) -> Vec<f32> {
-        render(&mut osc(wave, Freq::Hz(hz)).naive(), &Ctx::new(48_000.0), 1.0)
+        render(&mut osc(wave, hz).naive(), &Ctx::new(48_000.0), 1.0)
     }
 
     #[test]
@@ -324,7 +351,7 @@ mod tests {
     #[test]
     fn set_wave_switches_shape_without_resetting_phase() {
         let ctx = Ctx::new(48_000.0);
-        let mut o = osc(Waveform::Sine, Freq::Hz(100.0)).naive();
+        let mut o = osc(Waveform::Sine, 100.0).naive();
         for _ in 0..120 {
             o.next(&ctx); // a quarter cycle in: phase 0.25
         }
@@ -350,8 +377,8 @@ mod tests {
 
     fn naive_vs_band_limited(wave: Waveform) -> (f32, f32) {
         let ctx = Ctx::new(44_100.0);
-        let naive = render(&mut osc(wave, Freq::Hz(3000.0)).naive(), &ctx, 1.0);
-        let bl = render(&mut osc(wave, Freq::Hz(3000.0)), &ctx, 1.0);
+        let naive = render(&mut osc(wave, 3000.0).naive(), &ctx, 1.0);
+        let bl = render(&mut osc(wave, 3000.0), &ctx, 1.0);
         (alias_power_db(&naive, 3000.0, 44_100.0), alias_power_db(&bl, 3000.0, 44_100.0))
     }
 
@@ -376,7 +403,7 @@ mod tests {
     #[test]
     fn band_limited_keeps_pitch_and_level() {
         for wave in [Waveform::Saw, Waveform::Square { width: 0.5 }] {
-            let s = render(&mut osc(wave, Freq::Hz(440.0)), &Ctx::new(48_000.0), 1.0);
+            let s = render(&mut osc(wave, 440.0), &Ctx::new(48_000.0), 1.0);
             let n = zero_crossings(&s);
             assert!((878..=882).contains(&n), "{wave:?}: {n} crossings");
             let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
@@ -384,9 +411,33 @@ mod tests {
         }
     }
 
+    fn loudest_hz(s: &[f32], rate: f32) -> f32 {
+        crate::plot::spectrum_db(s, rate).into_iter().fold((0.0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a }).0
+    }
+
+    #[test]
+    fn note_follows_ctx() {
+        let ctx = Ctx { freq: 330.0, ..Ctx::new(48_000.0) };
+        let s = render(&mut saw(note()), &ctx, 1.0);
+        assert!((loudest_hz(&s, 48_000.0) - 330.0).abs() <= 2.0);
+    }
+
+    #[test]
+    fn transpose_one_octave_doubles() {
+        let s = render(&mut sine(transpose(440.0, 1.0)), &Ctx::new(48_000.0), 1.0);
+        assert!((loudest_hz(&s, 48_000.0) - 880.0).abs() <= 2.0);
+    }
+
+    #[test]
+    fn frequency_can_be_any_signal() {
+        let ctx = Ctx { freq: 200.0, ..Ctx::new(48_000.0) };
+        let s = render(&mut sine(note().scale(1.5)), &ctx, 1.0);
+        assert!((loudest_hz(&s, 48_000.0) - 300.0).abs() <= 2.0);
+    }
+
     #[test]
     fn sine_amplitude_is_unit() {
-        let out = render(&mut sine(Freq::Hz(440.0)), &Ctx::new(48_000.0), 1.0);
+        let out = render(&mut sine(440.0), &Ctx::new(48_000.0), 1.0);
         let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!((0.99..=1.0).contains(&peak), "peak {peak}");
     }

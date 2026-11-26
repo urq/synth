@@ -70,6 +70,145 @@ impl<S: Signal + ?Sized> Signal for Box<S> {
     }
 }
 
+// ── Combinators ─────────────────────────────────────────────────────────────
+//
+// Because every part is a signal, wiring parts together is just arithmetic on
+// streams of numbers, one sample at a time. These methods are the patch
+// cables. They work like Rust's iterator adapters: each wraps its inputs in a
+// small struct, and calling `next` on the outer one pulls a sample through the
+// whole chain.
+//
+//   saw(note()).mix(saw(note().scale(1.005)), 0.5)
+//
+// reads as "a saw at the note, mixed half-and-half with a saw 0.5% sharper".
+// Nothing runs until something asks for samples.
+
+/// Patch-cable methods available on every signal.
+pub trait SignalExt: Signal + Sized {
+    /// Sum two signals sample by sample. This is all a mixer does.
+    fn add<B: Signal>(self, b: B) -> Add<Self, B> {
+        Add { a: self, b }
+    }
+
+    /// Multiply two signals sample by sample. With one of them slow (an
+    /// envelope, an LFO), this is a volume control that moves on its own:
+    /// exactly what an analog VCA (voltage-controlled amplifier) does.
+    fn mul<B: Signal>(self, b: B) -> Mul<Self, B> {
+        Mul { a: self, b }
+    }
+
+    /// Multiply by a constant: a fixed volume knob, or a fixed frequency ratio.
+    fn scale(self, k: f32) -> Mul<Self, f32> {
+        self.mul(k)
+    }
+
+    /// Add a constant: shifts the whole signal up or down.
+    fn offset(self, k: f32) -> Add<Self, f32> {
+        self.add(k)
+    }
+
+    /// Crossfade: `b_level` 0.0 is all `self`, 1.0 is all `b`, 0.5 is an
+    /// even blend. Unlike `add`, the result stays in the same range as the
+    /// inputs.
+    fn mix<B: Signal>(self, b: B, b_level: f32) -> Mix<Self, B> {
+        Mix { a: self, b, b_level }
+    }
+
+    /// Erase the concrete type, so differently-built signals can be stored
+    /// side by side (in a `Vec`, or chosen at runtime from a patch file).
+    fn boxed(self) -> Box<dyn Signal>
+    where
+        Self: 'static,
+    {
+        Box::new(self)
+    }
+}
+
+impl<S: Signal> SignalExt for S {}
+
+/// `a + b`, sample by sample. See [`SignalExt::add`].
+#[derive(Debug, Clone)]
+pub struct Add<A, B> {
+    a: A,
+    b: B,
+}
+
+impl<A: Signal, B: Signal> Signal for Add<A, B> {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        self.a.next(ctx) + self.b.next(ctx)
+    }
+}
+
+/// `a × b`, sample by sample. See [`SignalExt::mul`].
+#[derive(Debug, Clone)]
+pub struct Mul<A, B> {
+    a: A,
+    b: B,
+}
+
+impl<A: Signal, B: Signal> Signal for Mul<A, B> {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        self.a.next(ctx) * self.b.next(ctx)
+    }
+}
+
+/// A crossfade between two signals. See [`SignalExt::mix`].
+#[derive(Debug, Clone)]
+pub struct Mix<A, B> {
+    a: A,
+    b: B,
+    b_level: f32,
+}
+
+impl<A: Signal, B: Signal> Signal for Mix<A, B> {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        self.a.next(ctx) * (1.0 - self.b_level) + self.b.next(ctx) * self.b_level
+    }
+}
+
+/// The frequency of the note being played, as a signal. Feed it to an
+/// oscillator to make it follow the keyboard: `saw(note())`.
+#[derive(Debug, Clone, Copy)]
+pub struct Note;
+
+/// See [`Note`].
+pub fn note() -> Note {
+    Note
+}
+
+impl Signal for Note {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        ctx.freq
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(mut s: impl Signal) -> f32 {
+        s.next(&Ctx::new(48_000.0))
+    }
+
+    #[test]
+    fn mix_is_weighted_sum() {
+        assert_eq!(first(1.0f32.mix(0.0, 0.25)), 0.75);
+        assert_eq!(first(0.0f32.mix(1.0, 0.25)), 0.25);
+    }
+
+    #[test]
+    fn arithmetic_combinators() {
+        assert_eq!(first(2.0f32.add(3.0)), 5.0);
+        assert_eq!(first(2.0f32.mul(3.0)), 6.0);
+        assert_eq!(first(2.0f32.scale(0.5).offset(1.0)), 2.0);
+    }
+
+    #[test]
+    fn boxed_is_still_a_signal() {
+        assert_eq!(first(2.0f32.add(1.0).boxed()), 3.0);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod testutil {
     /// Count sign changes. A wave at `f` Hz crosses zero `2·f` times a second,

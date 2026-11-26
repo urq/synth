@@ -9,9 +9,9 @@
 use std::f32::consts::TAU;
 use std::path::Path;
 
-use synth::osc::{sine, Freq};
+use synth::osc::sine;
 use synth::render::{render, write_wav};
-use synth::signal::{Ctx, Signal};
+use synth::signal::{note, Ctx, Signal};
 
 fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all("out/01b")?;
@@ -41,7 +41,7 @@ fn save(name: &str, samples: &[f32], rate: u32, what: &str) -> anyhow::Result<()
 /// A sine whose frequency glides exponentially from `f0` to `f1` Hz.
 /// Exponential so each octave takes the same time, which is how pitch feels.
 fn sweep(f0: f32, f1: f32, seconds: f32, rate: f32) -> Vec<f32> {
-    let mut osc = sine(Freq::Note);
+    let mut osc = sine(note());
     let mut ctx = Ctx::new(rate);
     let n = (seconds * rate) as usize;
     (0..n)
@@ -60,7 +60,7 @@ fn sweep(f0: f32, f1: f32, seconds: f32, rate: f32) -> Vec<f32> {
 fn same_tone_different_rates() -> anyhow::Result<()> {
     println!("1. Same 440 Hz tone, different sample rates. They should sound identical:");
     for rate in [44_100, 8_000] {
-        let s = render(&mut sine(Freq::Hz(440.0)), &Ctx::new(rate as f32), 2.0);
+        let s = render(&mut sine(440.0), &Ctx::new(rate as f32), 2.0);
         let s: Vec<f32> = s.iter().map(|x| x * 0.3).collect();
         save(&format!("1_a440_at_{rate}"), &s, rate, &format!("{} samples for 2 s", s.len()))?;
     }
@@ -96,7 +96,7 @@ fn folding_at_low_rate() -> anyhow::Result<()> {
 fn few_samples_per_cycle() {
     println!("4. Very few samples per cycle (44.1 kHz):");
     for hz in [11_025.0, 14_700.0] {
-        let s = render(&mut sine(Freq::Hz(hz)), &Ctx::new(44_100.0), 12.0 / 44_100.0);
+        let s = render(&mut sine(hz), &Ctx::new(44_100.0), 12.0 / 44_100.0);
         let shown: Vec<String> = s.iter().map(|x| format!("{x:+.2}")).collect();
         println!("  {hz:>6} Hz ({:.0} samples/cycle): {}", 44_100.0 / hz, shown.join(" "));
     }
@@ -128,7 +128,7 @@ fn volume_steps() -> anyhow::Result<()> {
     println!("6. Halving the amplitude five times (each step −6 dB):");
     let mut out = Vec::new();
     for amp in [1.0, 0.5, 0.25, 0.125, 0.0625] {
-        let s = render(&mut sine(Freq::Hz(440.0)), &Ctx::new(44_100.0), 0.8);
+        let s = render(&mut sine(440.0), &Ctx::new(44_100.0), 0.8);
         out.extend(s.iter().map(|x| x * amp * 0.5));
         out.extend(std::iter::repeat_n(0.0, 8_820)); // 0.2 s gap
     }
@@ -144,7 +144,7 @@ fn volume_steps() -> anyhow::Result<()> {
 ///    distorted, but rounder and warmer. Tube amps and tape behave like this.
 fn clipping() -> anyhow::Result<()> {
     println!("7. Clipping: a 220 Hz sine turned up 4×, then forced back into ±1:");
-    let s = render(&mut sine(Freq::Hz(220.0)), &Ctx::new(44_100.0), 2.0);
+    let s = render(&mut sine(220.0), &Ctx::new(44_100.0), 2.0);
     let clean: Vec<f32> = s.iter().map(|x| x * 0.3).collect();
     let hard: Vec<f32> = s.iter().map(|x| (x * 4.0).clamp(-1.0, 1.0) * 0.3).collect();
     let soft: Vec<f32> = s.iter().map(|x| (x * 4.0).tanh() * 0.3).collect();
@@ -163,7 +163,7 @@ fn clipping() -> anyhow::Result<()> {
 /// happens if you clip in between, which is what a real output does.
 fn headroom() -> anyhow::Result<()> {
     println!("8. Headroom: inside the synth, values past ±1 are fine as long as they come back down:");
-    let s = render(&mut sine(Freq::Hz(220.0)), &Ctx::new(44_100.0), 2.0);
+    let s = render(&mut sine(220.0), &Ctx::new(44_100.0), 2.0);
     let up_down: Vec<f32> = s.iter().map(|x| (x * 4.0) * 0.25).collect();
     let up_clip_down: Vec<f32> = s.iter().map(|x| (x * 4.0).clamp(-1.0, 1.0) * 0.25).collect();
     let max_err = s.iter().zip(&up_down).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
@@ -179,7 +179,7 @@ fn headroom() -> anyhow::Result<()> {
 /// rounded to a coarser grid, and the rounding error is heard as hiss and grit.
 fn bit_depth() -> anyhow::Result<()> {
     println!("9. Bit depth: rounding each sample to fewer levels inside −1..1:");
-    let s = render(&mut sine(Freq::Hz(220.0)), &Ctx::new(44_100.0), 2.0);
+    let s = render(&mut sine(220.0), &Ctx::new(44_100.0), 2.0);
     for bits in [16, 8, 4, 2] {
         // Round to a grid with `steps` levels on each side of zero (plus zero
         // itself). Real 16-bit audio has 65,536 levels; this is close enough.

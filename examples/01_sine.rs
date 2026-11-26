@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use synth::osc::{sine, Freq};
+use synth::osc::sine;
 use synth::render::{render, write_wav};
 use synth::signal::Ctx;
 
@@ -13,7 +13,7 @@ fn main() -> anyhow::Result<()> {
     let sample_rate = 44_100;
     let ctx = Ctx::new(sample_rate as f32);
 
-    let mut osc = sine(Freq::Hz(440.0));
+    let mut osc = sine(440.0);
     let samples = render(&mut osc, &ctx, 2.0);
 
     // Full scale is loud in headphones; halve it.

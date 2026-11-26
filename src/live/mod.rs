@@ -47,9 +47,9 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
     let mut keys = KeyTracker::new();
     let mut pixels = vec![0u32; WIDTH * HEIGHT];
     let mut mouse_was_down = false;
-    let mut b_was_down = false;
+    let mut toggles_down: Vec<Key> = Vec::new();
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
-    println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off.");
+    println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off. V: detuned 2nd oscillator. N: noise.");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let down = window.get_keys();
@@ -65,11 +65,13 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
         if let Some(i) = number.or(clicked) {
             controls.wave.store(i, Ordering::Relaxed);
         }
-        let b_down = down.contains(&Key::B);
-        if b_down && !b_was_down {
-            controls.band_limited.fetch_xor(true, Ordering::Relaxed);
+        // On/off switches flip on the press, not while held.
+        for (key, flag) in [(Key::B, &controls.band_limited), (Key::V, &controls.detune), (Key::N, &controls.noise)] {
+            if down.contains(&key) && !toggles_down.contains(&key) {
+                flag.fetch_xor(true, Ordering::Relaxed);
+            }
         }
-        b_was_down = b_down;
+        toggles_down = down.clone();
 
         // A window that isn't focused never sees key-ups: release everything
         // rather than leave notes stuck on.
@@ -80,14 +82,27 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
             let _ = to_audio.push(ev);
         }
 
-        let aa = if controls.band_limited.load(Ordering::Relaxed) { "band-limited" } else { "NAIVE (aliasing)" };
-        window.set_title(&format!("synth — octave {} (A = C{}) — {aa}", keys.octave(), keys.octave()));
+        window.set_title(&title(&keys, &controls));
         pixels.fill(BG);
         draw_buttons(&mut pixels, controls.wave.load(Ordering::Relaxed));
         draw_keyboard(&mut pixels, &down);
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
     Ok(())
+}
+
+/// The window title doubles as a status line, since minifb can't draw text.
+fn title(keys: &KeyTracker, controls: &Controls) -> String {
+    let on = |flag: &std::sync::atomic::AtomicBool| flag.load(Ordering::Relaxed);
+    let mut parts = vec![format!("octave {} (A = C{})", keys.octave(), keys.octave())];
+    parts.push(if on(&controls.band_limited) { "band-limited" } else { "NAIVE (aliasing)" }.into());
+    if on(&controls.detune) {
+        parts.push("+ detuned osc".into());
+    }
+    if on(&controls.noise) {
+        parts.push("+ noise".into());
+    }
+    format!("synth — {}", parts.join(" · "))
 }
 
 /// Whether the window is receiving keyboard input.

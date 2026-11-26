@@ -4,6 +4,7 @@
 
 pub mod event;
 pub mod live;
+pub mod noise;
 pub mod osc;
 pub mod plot;
 pub mod render;

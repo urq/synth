@@ -66,13 +66,14 @@ impl AudioSource for SimplePlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::osc::{sine, Freq};
+    use crate::osc::sine;
+    use crate::signal::note;
     use crate::plot::spectrum_db;
 
     const RATE: f32 = 48_000.0;
 
     fn player() -> SimplePlayer {
-        SimplePlayer::new(Box::new(sine(Freq::Note)), RATE)
+        SimplePlayer::new(Box::new(sine(note())), RATE)
     }
 
     fn run(p: &mut SimplePlayer, seconds: f32) -> Vec<f32> {

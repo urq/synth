@@ -5,14 +5,14 @@
 
 use std::path::Path;
 
-use synth::osc::{sine, Freq};
+use synth::osc::sine;
 use synth::plot::{plot_spectrum, plot_waveform, spectrum_db};
 use synth::render::render;
 use synth::signal::Ctx;
 
 fn main() -> anyhow::Result<()> {
     let rate = 44_100.0;
-    let samples = render(&mut sine(Freq::Hz(440.0)), &Ctx::new(rate), 1.0);
+    let samples = render(&mut sine(440.0), &Ctx::new(rate), 1.0);
 
     // 10 ms is 4.4 cycles at 440 Hz: enough to see the shape.
     plot_waveform(Path::new("out/02_sine_wave.png"), &samples, rate, 0.0, 0.010)?;
