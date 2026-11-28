@@ -2,6 +2,7 @@
 //!
 //! Start with [`signal`], the idea everything else rests on, then [`osc`].
 
+pub mod engine;
 pub mod env;
 pub mod event;
 pub mod filter;
@@ -9,6 +10,8 @@ pub mod lfo;
 pub mod live;
 pub mod noise;
 pub mod osc;
+pub mod output;
+pub mod patch;
 pub mod plot;
 pub mod render;
 pub mod signal;

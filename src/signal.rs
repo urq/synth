@@ -21,6 +21,9 @@
 //! which note is playing, whether the key is held) arrives in a [`Ctx`] on
 //! every tick.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
 /// What the world looks like on this tick.
 ///
 /// Passing this in explicitly, rather than storing it in each component,
@@ -67,6 +70,37 @@ impl Signal for f32 {
 impl<S: Signal + ?Sized> Signal for Box<S> {
     fn next(&mut self, ctx: &Ctx) -> f32 {
         (**self).next(ctx)
+    }
+}
+
+/// A number shared between threads that is also a signal: a knob, or a
+/// patch point.
+///
+/// Whoever holds one can turn it (`set`); anything holding a clone reads it,
+/// and because it's a [`Signal`] it plugs straight into a cutoff, a pitch, a
+/// level. The live window uses knobs for its controls; voices use them as
+/// internal patch points that modulation writes and parts read. Stored as the bits of an `f32` in an atomic, since there's no
+/// atomic float.
+#[derive(Debug, Clone, Default)]
+pub struct Knob(Arc<AtomicU32>);
+
+impl Knob {
+    pub fn new(value: f32) -> Self {
+        Self(Arc::new(AtomicU32::new(value.to_bits())))
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn set(&self, value: f32) {
+        self.0.store(value.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl Signal for Knob {
+    fn next(&mut self, _ctx: &Ctx) -> f32 {
+        self.get()
     }
 }
 

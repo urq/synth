@@ -3,7 +3,7 @@
 //! Each step adds its new piece here, so it can be played the moment it
 //! exists. Edit freely and re-run `synth play` to hear changes.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::env::{adsr, Adsr};
@@ -11,6 +11,7 @@ use crate::filter::{ladder, Ladder};
 use crate::lfo::{lfo, Lfo, LfoShape};
 use crate::noise::{white_noise, WhiteNoise};
 use crate::osc::{osc, transpose, Osc, Transpose, Waveform};
+pub use crate::signal::Knob;
 use crate::signal::{note, Ctx, Mul, Note, Signal, SignalExt};
 
 /// The shapes the waveform buttons choose between, in button order.
@@ -53,35 +54,6 @@ pub enum LfoTarget {
 pub const LFO_TARGETS: [LfoTarget; 4] = [LfoTarget::Off, LfoTarget::Vibrato, LfoTarget::Tremolo, LfoTarget::Filter];
 /// LFO shapes in the order `O` cycles through them.
 pub const LFO_SHAPES: [LfoShape; 5] = [LfoShape::Sine, LfoShape::Triangle, LfoShape::Square, LfoShape::Saw, LfoShape::SampleHold];
-
-/// A number shared between threads that is also a signal: a knob.
-///
-/// The window turns it (`set`); anything holding a clone can read it, and
-/// because it's a [`Signal`] it plugs straight into a cutoff, a pitch, a
-/// level. Stored as the bits of an `f32` in an atomic, since there's no
-/// atomic float.
-#[derive(Debug, Clone, Default)]
-pub struct Knob(Arc<AtomicU32>);
-
-impl Knob {
-    pub fn new(value: f32) -> Self {
-        Self(Arc::new(AtomicU32::new(value.to_bits())))
-    }
-
-    pub fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
-    }
-
-    pub fn set(&self, value: f32) {
-        self.0.store(value.to_bits(), Ordering::Relaxed);
-    }
-}
-
-impl Signal for Knob {
-    fn next(&mut self, _ctx: &Ctx) -> f32 {
-        self.get()
-    }
-}
 
 /// Settings the window changes while you play, shared with the audio thread.
 ///

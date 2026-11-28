@@ -44,7 +44,8 @@ use crate::noise::{white_noise, WhiteNoise};
 use crate::signal::{Ctx, Signal};
 
 /// The shape of the LFO's cycle. All run from −1 to +1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LfoShape {
     Sine,
     Triangle,

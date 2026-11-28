@@ -1,0 +1,45 @@
+# A classic Minimoog-style bass.
+#
+# Two saws an octave down, slightly detuned against each other for width, a
+# square two octaves down for weight, through a fairly closed, slightly
+# resonant ladder filter. The filter envelope snaps open at each note and
+# closes quickly: that "bwow" is the sound.
+#
+# Try: cargo run --bin synth -- render patches/bass.toml --notes C2 --dur 1 -o out/bass.wav --plot
+# Or live: cargo run --release --bin synth -- play patches/bass.toml   (Z a couple of times for bass range)
+
+master_gain = 0.9
+
+[[oscs]]
+wave = "saw"
+octave = -1
+level = 1.0
+
+[[oscs]]
+wave = "saw"
+octave = -1
+detune_cents = 7      # slightly sharp: the two saws beat slowly
+level = 0.8
+
+[[oscs]]
+wave = "square"
+octave = -2           # a sub-octave for weight
+level = 0.6
+
+[filter]
+cutoff_hz = 220
+resonance = 0.35
+env_amount_hz = 2200  # the envelope opens the filter by this much at its peak
+key_tracking = 0.3
+
+[filter_env]          # fast open, quick close: the "pluck" in the bass
+attack_s = 0.002
+decay_s = 0.35
+sustain = 0.15
+release_s = 0.2
+
+[amp_env]
+attack_s = 0.002
+decay_s = 0.6
+sustain = 0.7
+release_s = 0.12

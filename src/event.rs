@@ -26,9 +26,49 @@ pub fn key_to_freq(key: u8) -> f32 {
     440.0 * 2f32.powf((key as f32 - 69.0) / 12.0)
 }
 
+/// Parse a note name like `"A4"`, `"C#3"` or `"Eb2"` into a MIDI key.
+///
+/// Octave numbers follow the usual convention where middle C is C4 (key 60)
+/// and each octave starts at C. Returns `None` for anything unrecognized or
+/// outside the MIDI range 0–127.
+pub fn key_from_name(name: &str) -> Option<u8> {
+    let mut chars = name.chars();
+    let letter = chars.next()?.to_ascii_uppercase();
+    let base = match letter {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest = chars.as_str();
+    let (accidental, octave) = match rest.chars().next()? {
+        '#' => (1, &rest[1..]),
+        'b' => (-1, &rest[1..]),
+        _ => (0, rest),
+    };
+    let octave: i32 = octave.parse().ok()?;
+    let key = 12 * (octave + 1) + base + accidental;
+    u8::try_from(key).ok().filter(|&k| k <= 127)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_name_parsing() {
+        assert_eq!(key_from_name("A4"), Some(69));
+        assert_eq!(key_from_name("C3"), Some(48));
+        assert_eq!(key_from_name("Eb3"), Some(51));
+        assert_eq!(key_from_name("C#3"), Some(49));
+        assert_eq!(key_from_name("c-1"), Some(0));
+        assert_eq!(key_from_name("H2"), None);
+        assert_eq!(key_from_name("C"), None);
+    }
 
     #[test]
     fn key_to_freq_a4_c4() {

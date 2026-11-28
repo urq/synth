@@ -1,0 +1,55 @@
+# A singing Minimoog-style lead.
+#
+# Two saws a few cents apart plus a quiet square an octave up for edge,
+# through a resonant filter that tracks the keyboard (so high notes stay
+# bright), with a gentle vibrato from the LFO and a little
+# glide between notes (glide arrives with mono mode in a later step).
+#
+# Try: cargo run --bin synth -- render patches/lead.toml --notes A4 --dur 2 -o out/lead.wav --plot
+# Or live: cargo run --release --bin synth -- play patches/lead.toml
+
+voice_mode = "mono"
+glide_s = 0.06
+master_gain = 0.8
+velocity_to_filter = 0.3
+
+[[oscs]]
+wave = "saw"
+level = 1.0
+
+[[oscs]]
+wave = "saw"
+detune_cents = 8
+level = 0.8
+
+[[oscs]]
+wave = "square"
+octave = 1
+pulse_width = 0.3
+level = 0.25
+
+[filter]
+cutoff_hz = 900
+resonance = 0.5
+env_amount_hz = 3000
+key_tracking = 0.7
+
+[filter_env]
+attack_s = 0.01
+decay_s = 0.5
+sustain = 0.4
+release_s = 0.3
+
+[amp_env]
+attack_s = 0.005
+decay_s = 0.2
+sustain = 0.9
+release_s = 0.25
+
+[lfo]
+shape = "sine"
+rate_hz = 5.5
+
+[modulation]
+source = "lfo"
+to_pitch = 0.008      # vibrato: about a tenth of a semitone either way
