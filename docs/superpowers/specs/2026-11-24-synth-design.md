@@ -131,6 +131,24 @@ Each component is a separate module with doc comments explaining the concept and
 - Unit tests for DSP behavior, not just "it runs": oscillator frequency (via zero-crossings or FFT peak), band-limited oscillators have much less energy above Nyquist-folded harmonics than naive ones, filter attenuation near −24 dB/oct above cutoff, resonance produces a peak, envelope stage timings, glitch-free release from any stage, voice allocation and stealing logic, output never exceeds ±1.
 - Live audio is verified by playing it; there's no automated test for it.
 
+## Phase 2 (after v1)
+
+Agreed 2026-11-27, to pick from once v1 is done. Each is "just another signal", so it bolts onto the existing architecture. Same rules: hand-written DSP, one step at a time, each step playable. Grouped by what they unlock:
+
+1. **Small voice additions**
+   - Pitch envelope (envelope → pitch): 808 kicks and toms, zaps, bass "drops".
+   - High-pass and band-pass filters: hi-hats, risers, thin plucks; a band-pass pair as a formant ("vowel") filter.
+   - Pulse-width modulation: Juno-style moving pads and strings.
+   - Unison (several detuned oscillators per voice): the trance supersaw.
+   - Oscillator sync: the 80s sync lead.
+   - Distortion / waveshaping, bitcrusher (bit depth) and downsampler (sample-rate reduction): Reese basses, growls, gritty 808s, lo-fi crunch.
+2. **Effects:** delay, chorus, reverb, compression / sidechain ducking.
+3. **Sequencing:** a step sequencer and arpeggiator, with per-step accent and slide (acid, Berlin school, techno).
+4. **FM synthesis:** DX7-style electric pianos, bells, basses, modern growls.
+5. **Glitch effects** (added for the Glitch Mob-style sound): buffer repeat / stutter at tempo divisions, tape stop, reverse, tempo-synced gate.
+
+Also noted: drums (synthesized via pitch envelopes and filtered noise) and sampling sit around the synth and come after the above.
+
 ## Left to the builder
 
 - Exact trait/API design for signals and combinators (within the requirements above).
