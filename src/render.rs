@@ -14,6 +14,22 @@ pub fn render(sig: &mut dyn Signal, ctx: &Ctx, seconds: f32) -> Vec<f32> {
     (0..n).map(|_| sig.next(ctx)).collect()
 }
 
+/// Play one note through `sig`: key down for `hold_s` seconds, then key up
+/// and keep rendering for `tail_s` so the release can ring out.
+///
+/// `ctx` supplies the sample rate and the note's frequency and velocity.
+pub fn render_note(sig: &mut dyn Signal, mut ctx: Ctx, hold_s: f32, tail_s: f32) -> Vec<f32> {
+    let held = (hold_s * ctx.sample_rate).round() as usize;
+    let total = held + (tail_s * ctx.sample_rate).round() as usize;
+    (0..total)
+        .map(|i| {
+            ctx.trigger = i == 0;
+            ctx.gate = i < held;
+            sig.next(&ctx)
+        })
+        .collect()
+}
+
 /// Write mono samples to a 32-bit float WAV file, creating parent folders.
 ///
 /// Float WAV stores our −1.0..1.0 numbers exactly, with no conversion to
@@ -34,4 +50,18 @@ pub fn write_wav(path: &Path, samples: &[f32], sample_rate: u32) -> anyhow::Resu
     }
     writer.finalize()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::adsr;
+
+    #[test]
+    fn render_note_holds_then_releases() {
+        let s = render_note(&mut adsr(0.001, 0.001, 1.0, 0.05), Ctx::new(1000.0), 0.1, 0.2);
+        assert_eq!(s.len(), 300);
+        assert_eq!(s[50], 1.0, "held at sustain");
+        assert_eq!(s[299], 0.0, "silent by the end of the tail");
+    }
 }

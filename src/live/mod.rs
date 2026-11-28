@@ -19,7 +19,7 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::live::audio::{start_audio, AudioSource};
 use crate::live::keys::KeyTracker;
-use crate::live::voice::{Controls, WAVES};
+use crate::live::voice::{Controls, ENVELOPES, WAVES};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 230;
@@ -50,6 +50,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
     let mut toggles_down: Vec<Key> = Vec::new();
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
     println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off. V: detuned 2nd oscillator. N: noise.");
+    println!("Envelope: P cycles organ → pluck → piano-ish → brass → pad.");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let down = window.get_keys();
@@ -70,6 +71,10 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
             if down.contains(&key) && !toggles_down.contains(&key) {
                 flag.fetch_xor(true, Ordering::Relaxed);
             }
+        }
+        if down.contains(&Key::P) && !toggles_down.contains(&Key::P) {
+            let next = (controls.envelope.load(Ordering::Relaxed) + 1) % ENVELOPES.len();
+            controls.envelope.store(next, Ordering::Relaxed);
         }
         toggles_down = down.clone();
 
@@ -95,6 +100,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
 fn title(keys: &KeyTracker, controls: &Controls) -> String {
     let on = |flag: &std::sync::atomic::AtomicBool| flag.load(Ordering::Relaxed);
     let mut parts = vec![format!("octave {} (A = C{})", keys.octave(), keys.octave())];
+    parts.push(format!("env: {}", ENVELOPES[controls.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].0));
     parts.push(if on(&controls.band_limited) { "band-limited" } else { "NAIVE (aliasing)" }.into());
     if on(&controls.detune) {
         parts.push("+ detuned osc".into());

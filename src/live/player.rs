@@ -1,12 +1,10 @@
 //! # A one-note player
 //!
 //! The simplest possible way to play a voice live: one copy of it, and the
-//! newest key wins. A note is switched fully on when the key goes down and
-//! fully off when it comes up. Switching instantly is what makes the
-//! **click** you'll hear at the start and end of every note: the wave jumps
-//! from wherever it was to zero in a single sample, and a jump that sudden
-//! contains a burst of every frequency at once. Step 7's envelope fixes this
-//! by fading notes in and out.
+//! newest key wins. The player only tells the voice which note is playing
+//! and whether the key is held (the gate); the voice's envelope decides what
+//! that sounds like. (Until step 7 the player switched the sound on and off
+//! itself, which is what made the clicks.)
 //!
 //! This is scaffolding. The full engine (chords, voice stealing, mono glide)
 //! replaces it later.
@@ -55,25 +53,25 @@ impl AudioSource for SimplePlayer {
     }
 
     fn next_sample(&mut self) -> f32 {
-        // The voice keeps running even when silent, so its phase carries on
-        // smoothly; we just don't let it through.
         let out = self.voice.next(&self.ctx);
         self.ctx.trigger = false;
-        if self.ctx.gate { out * LEVEL } else { 0.0 }
+        out * LEVEL
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::adsr;
     use crate::osc::sine;
-    use crate::signal::note;
     use crate::plot::spectrum_db;
+    use crate::signal::{note, SignalExt};
 
     const RATE: f32 = 48_000.0;
 
     fn player() -> SimplePlayer {
-        SimplePlayer::new(Box::new(sine(note())), RATE)
+        // A sine with a quick envelope, so notes really stop.
+        SimplePlayer::new(sine(note()).mul(adsr(0.002, 0.01, 1.0, 0.01)).boxed(), RATE)
     }
 
     fn run(p: &mut SimplePlayer, seconds: f32) -> Vec<f32> {
@@ -91,7 +89,18 @@ mod tests {
         p.handle(NoteEvent::On { key: 69, velocity: 1.0 });
         assert!(run(&mut p, 0.1).iter().any(|&x| x.abs() > 0.1), "sounds while held");
         p.handle(NoteEvent::Off { key: 69 });
+        run(&mut p, 0.05); // the release
         assert!(run(&mut p, 0.1).iter().all(|&x| x == 0.0), "silent after release");
+    }
+
+    #[test]
+    fn player_leaves_gating_to_the_voice() {
+        // A voice with no envelope keeps sounding after release: the player
+        // only passes the gate along, it doesn't cut the sound itself.
+        let mut p = SimplePlayer::new(Box::new(1.0f32), RATE);
+        p.handle(NoteEvent::On { key: 69, velocity: 1.0 });
+        p.handle(NoteEvent::Off { key: 69 });
+        assert_eq!(p.next_sample(), LEVEL);
     }
 
     #[test]
@@ -106,6 +115,7 @@ mod tests {
         assert!((peak_hz(&run(&mut p, 1.0)) - e4).abs() <= 2.0, "releasing an old key changes nothing");
 
         p.handle(NoteEvent::Off { key: 64 });
+        run(&mut p, 0.05);
         assert!(run(&mut p, 0.1).iter().all(|&x| x == 0.0));
     }
 }

@@ -2,6 +2,7 @@
 //!
 //! Start with [`signal`], the idea everything else rests on, then [`osc`].
 
+pub mod env;
 pub mod event;
 pub mod live;
 pub mod noise;
