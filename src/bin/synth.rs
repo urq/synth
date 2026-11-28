@@ -6,17 +6,16 @@ use std::sync::Arc;
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 
-use synth::event::{key_from_name, key_to_freq};
+use synth::engine::{Engine, PreparedPatch};
+use synth::event::{key_from_name, NoteEvent};
 use synth::live::{
     self,
     player::SimplePlayer,
     voice::{playground_voice, Controls},
 };
-use synth::output::soft_clip;
 use synth::patch::Patch;
 use synth::plot::{plot_spectrum, plot_waveform};
-use synth::render::{render_note, write_wav};
-use synth::signal::Ctx;
+use synth::render::{render_events, write_wav, TimedEvent};
 
 const RENDER_RATE: u32 = 48_000;
 
@@ -35,11 +34,11 @@ enum Command {
         /// A patch file (TOML), e.g. patches/bass.toml.
         patch: Option<PathBuf>,
     },
-    /// Render a note from a patch to a WAV file.
+    /// Render a note or chord from a patch to a WAV file.
     Render {
         /// A patch file (TOML), e.g. patches/bass.toml.
         patch: PathBuf,
-        /// The note to play, e.g. "C3", "F#2", "Eb4".
+        /// The note(s) to play, e.g. "C3", or "C3 E3 G3" for a chord.
         #[arg(long)]
         notes: String,
         /// How long to hold the note, in seconds (the release rings on after).
@@ -78,21 +77,24 @@ fn load_patch(path: &Path) -> anyhow::Result<Patch> {
 
 fn render(patch_path: &Path, notes: &str, hold: f32, out: &Path, plot: bool) -> anyhow::Result<()> {
     let patch = load_patch(patch_path)?;
-    let names: Vec<&str> = notes.split_whitespace().collect();
-    let [name] = names.as_slice() else {
-        bail!("give exactly one note for now (chords arrive with the engine step), got {notes:?}");
-    };
-    let key = key_from_name(name).with_context(|| format!("{name:?} isn't a note name like C3, F#2 or Eb4"))?;
+    let keys: Vec<u8> = notes
+        .split_whitespace()
+        .map(|name| key_from_name(name).with_context(|| format!("{name:?} isn't a note name like C3, F#2 or Eb4")))
+        .collect::<anyhow::Result<_>>()?;
+    if keys.is_empty() {
+        bail!("give at least one note, e.g. --notes \"C3\" or --notes \"C3 E3 G3\"");
+    }
 
-    let ctx = Ctx { freq: key_to_freq(key), ..Ctx::new(RENDER_RATE as f32) };
-    let tail = patch.amp_env.release_s + 0.2;
-    let samples: Vec<f32> = render_note(&mut patch.build_voice(), ctx, hold, tail)
-        .into_iter()
-        .map(|x| soft_clip(x * patch.master_gain))
-        .collect();
+    // Every note starts together and is released together: a chord.
+    let mut events: Vec<TimedEvent> =
+        keys.iter().map(|&key| TimedEvent { time_s: 0.0, event: NoteEvent::On { key, velocity: 1.0 } }).collect();
+    events.extend(keys.iter().map(|&key| TimedEvent { time_s: hold, event: NoteEvent::Off { key } }));
+
+    let mut engine = Engine::new(PreparedPatch::new(&patch), RENDER_RATE as f32);
+    let samples = render_events(&mut engine, &events, patch.amp_env.release_s + 1.0);
 
     write_wav(out, &samples, RENDER_RATE)?;
-    println!("wrote {} ({name}, {:.2} s)", out.display(), samples.len() as f32 / RENDER_RATE as f32);
+    println!("wrote {} ({notes}, {:.2} s)", out.display(), samples.len() as f32 / RENDER_RATE as f32);
     if plot {
         let stem = out.with_extension("");
         let wave = PathBuf::from(format!("{}_wave.png", stem.display()));

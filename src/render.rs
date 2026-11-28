@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use crate::engine::Engine;
+use crate::event::NoteEvent;
 use crate::signal::{Ctx, Signal};
 
 /// Run `sig` for `seconds` and collect its samples.
@@ -28,6 +30,35 @@ pub fn render_note(sig: &mut dyn Signal, mut ctx: Ctx, hold_s: f32, tail_s: f32)
             sig.next(&ctx)
         })
         .collect()
+}
+
+/// A note event at a moment in time, for scripted playing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimedEvent {
+    pub time_s: f32,
+    pub event: NoteEvent,
+}
+
+/// Play a list of events (sorted by time) through the engine. After the last
+/// event it keeps rendering until everything has gone silent, or until
+/// `max_tail_s` has passed (a note that's never released would ring forever).
+pub fn render_events(engine: &mut Engine, events: &[TimedEvent], max_tail_s: f32) -> Vec<f32> {
+    let rate = engine.sample_rate();
+    let end_of_events = events.last().map_or(0.0, |e| e.time_s);
+    let cap = ((end_of_events + max_tail_s) * rate).round() as usize;
+    let mut pending = events.iter().peekable();
+    let mut out = Vec::new();
+    for i in 0..cap {
+        let t = i as f32 / rate;
+        while let Some(e) = pending.next_if(|e| e.time_s <= t) {
+            engine.handle(e.event);
+        }
+        if pending.peek().is_none() && t >= end_of_events && engine.is_silent() {
+            break;
+        }
+        out.push(engine.next_sample());
+    }
+    out
 }
 
 /// Write mono samples to a 32-bit float WAV file, creating parent folders.
@@ -63,5 +94,34 @@ mod tests {
         assert_eq!(s.len(), 300);
         assert_eq!(s[50], 1.0, "held at sustain");
         assert_eq!(s[299], 0.0, "silent by the end of the tail");
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+    use crate::engine::{Engine, PreparedPatch};
+    use crate::event::NoteEvent;
+    use crate::patch::Patch;
+
+    #[test]
+    fn render_events_plays_then_rings_out() {
+        let p = Patch::default();
+        let mut e = Engine::new(PreparedPatch::new(&p), 1000.0);
+        let events = [
+            TimedEvent { time_s: 0.0, event: NoteEvent::On { key: 60, velocity: 1.0 } },
+            TimedEvent { time_s: 0.5, event: NoteEvent::Off { key: 60 } },
+        ];
+        let out = render_events(&mut e, &events, 10.0);
+        assert!(out.len() > 500, "keeps going after the last event for the release");
+        assert!(out.len() < 1500, "stops once silent, long before the 10 s cap");
+        assert!(e.is_silent());
+    }
+
+    #[test]
+    fn render_events_stops_at_the_tail_cap() {
+        let mut e = Engine::new(PreparedPatch::new(&Patch::default()), 1000.0);
+        let events = [TimedEvent { time_s: 0.0, event: NoteEvent::On { key: 60, velocity: 1.0 } }];
+        assert_eq!(render_events(&mut e, &events, 2.0).len(), 2000, "a note never released ends at the cap");
     }
 }
