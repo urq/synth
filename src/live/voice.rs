@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::env::{adsr, Adsr};
-use crate::filter::{one_pole, OnePole};
+use crate::filter::{ladder, Ladder};
 use crate::noise::{white_noise, WhiteNoise};
 use crate::osc::{osc, Osc, Waveform};
 use crate::signal::{note, Ctx, Mul, Note, Signal, SignalExt};
@@ -55,6 +55,8 @@ pub struct Controls {
     /// Filter cutoff in Hz, stored as the bits of an `f32` (there's no
     /// atomic float). Use [`Controls::cutoff`] and [`Controls::set_cutoff`].
     cutoff_bits: AtomicU32,
+    /// Filter resonance 0..=1, as `f32` bits like the cutoff.
+    resonance_bits: AtomicU32,
 }
 
 /// Cutoff range for the live filter. At the top it's effectively open.
@@ -69,6 +71,15 @@ impl Controls {
         let hz = hz.clamp(CUTOFF_RANGE.0, CUTOFF_RANGE.1);
         self.cutoff_bits.store(hz.to_bits(), Ordering::Relaxed);
     }
+
+    pub fn resonance(&self) -> f32 {
+        f32::from_bits(self.resonance_bits.load(Ordering::Relaxed))
+    }
+
+    /// 0 is none, 1 is the edge of self-oscillation; allowed a little past.
+    pub fn set_resonance(&self, r: f32) {
+        self.resonance_bits.store(r.clamp(0.0, 1.05).to_bits(), Ordering::Relaxed);
+    }
 }
 
 impl Default for Controls {
@@ -81,13 +92,14 @@ impl Default for Controls {
             noise: AtomicBool::new(false),
             envelope: AtomicUsize::new(0),
             cutoff_bits: AtomicU32::new(CUTOFF_RANGE.1.to_bits()),
+            resonance_bits: AtomicU32::new(0f32.to_bits()),
         }
     }
 }
 
-/// Step 8: two oscillators (the second slightly sharp) and a noise source,
-/// mixed according to the controls, through a one-pole low-pass filter whose
-/// cutoff the arrow keys move, then shaped by an envelope (the VCA).
+/// Step 9: two oscillators (the second slightly sharp) and a noise source,
+/// mixed according to the controls, through a Moog-style ladder filter
+/// (↑/↓ cutoff, ←/→ resonance), then shaped by an envelope (the VCA).
 pub fn playground_voice(controls: Arc<Controls>) -> Box<dyn Signal> {
     let [a, d, s, r] = ENVELOPES[0].1;
     let source = Source {
@@ -97,7 +109,7 @@ pub fn playground_voice(controls: Arc<Controls>) -> Box<dyn Signal> {
         controls: controls.clone(),
     };
     Box::new(Playground {
-        filtered: one_pole(source, LiveCutoff(controls.clone())),
+        filtered: ladder(source, LiveCutoff(controls.clone()), LiveResonance(controls.clone())),
         env: adsr(a, d, s, r),
         controls,
     })
@@ -141,8 +153,17 @@ impl Signal for LiveCutoff {
     }
 }
 
+/// The resonance knob, as a signal.
+struct LiveResonance(Arc<Controls>);
+
+impl Signal for LiveResonance {
+    fn next(&mut self, _ctx: &Ctx) -> f32 {
+        self.0.resonance()
+    }
+}
+
 struct Playground {
-    filtered: OnePole<Source, LiveCutoff>,
+    filtered: Ladder<Source, LiveCutoff, LiveResonance>,
     env: Adsr,
     controls: Arc<Controls>,
 }

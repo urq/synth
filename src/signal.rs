@@ -114,6 +114,11 @@ pub trait SignalExt: Signal + Sized {
         Mix { a: self, b, b_level }
     }
 
+    /// Run through a Moog-style ladder low-pass. See [`crate::filter::Ladder`].
+    fn ladder<C: Signal, R: Signal>(self, cutoff_hz: C, resonance: R) -> crate::filter::Ladder<Self, C, R> {
+        crate::filter::ladder(self, cutoff_hz, resonance)
+    }
+
     /// Erase the concrete type, so differently-built signals can be stored
     /// side by side (in a `Vec`, or chosen at runtime from a patch file).
     fn boxed(self) -> Box<dyn Signal>

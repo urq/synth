@@ -51,7 +51,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
     println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off. V: detuned 2nd oscillator. N: noise.");
     println!("Envelope: P cycles organ → pluck → piano-ish → brass → pad.");
-    println!("Filter: hold ↑ / ↓ to sweep the cutoff.");
+    println!("Filter: hold ↑ / ↓ to sweep the cutoff, ← / → for resonance.");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let down = window.get_keys();
@@ -87,6 +87,13 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
         if down.contains(&Key::Down) {
             controls.set_cutoff(controls.cutoff() / 1.04);
         }
+        // Resonance: about a second to go from none to full.
+        if down.contains(&Key::Right) {
+            controls.set_resonance(controls.resonance() + 0.015);
+        }
+        if down.contains(&Key::Left) {
+            controls.set_resonance(controls.resonance() - 0.015);
+        }
 
         // A window that isn't focused never sees key-ups: release everything
         // rather than leave notes stuck on.
@@ -112,6 +119,7 @@ fn title(keys: &KeyTracker, controls: &Controls) -> String {
     let mut parts = vec![format!("octave {} (A = C{})", keys.octave(), keys.octave())];
     let cutoff = controls.cutoff();
     parts.push(if cutoff >= CUTOFF_RANGE.1 { "filter open".into() } else { format!("cutoff {cutoff:.0} Hz") });
+    parts.push(format!("res {:.2}", controls.resonance()));
     parts.push(format!("env: {}", ENVELOPES[controls.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].0));
     parts.push(if on(&controls.band_limited) { "band-limited" } else { "NAIVE (aliasing)" }.into());
     if on(&controls.detune) {
