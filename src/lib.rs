@@ -4,6 +4,7 @@
 
 pub mod env;
 pub mod event;
+pub mod filter;
 pub mod live;
 pub mod noise;
 pub mod osc;

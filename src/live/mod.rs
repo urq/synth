@@ -19,7 +19,7 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::live::audio::{start_audio, AudioSource};
 use crate::live::keys::KeyTracker;
-use crate::live::voice::{Controls, ENVELOPES, WAVES};
+use crate::live::voice::{Controls, CUTOFF_RANGE, ENVELOPES, WAVES};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 230;
@@ -51,6 +51,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
     println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off. V: detuned 2nd oscillator. N: noise.");
     println!("Envelope: P cycles organ → pluck → piano-ish → brass → pad.");
+    println!("Filter: hold ↑ / ↓ to sweep the cutoff.");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let down = window.get_keys();
@@ -78,6 +79,15 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
         }
         toggles_down = down.clone();
 
+        // Holding an arrow sweeps the cutoff: 4% per frame is about three
+        // and a half octaves per second.
+        if down.contains(&Key::Up) {
+            controls.set_cutoff(controls.cutoff() * 1.04);
+        }
+        if down.contains(&Key::Down) {
+            controls.set_cutoff(controls.cutoff() / 1.04);
+        }
+
         // A window that isn't focused never sees key-ups: release everything
         // rather than leave notes stuck on.
         let events = if has_focus(&window) { keys.update(&down) } else { keys.release_all() };
@@ -100,6 +110,8 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
 fn title(keys: &KeyTracker, controls: &Controls) -> String {
     let on = |flag: &std::sync::atomic::AtomicBool| flag.load(Ordering::Relaxed);
     let mut parts = vec![format!("octave {} (A = C{})", keys.octave(), keys.octave())];
+    let cutoff = controls.cutoff();
+    parts.push(if cutoff >= CUTOFF_RANGE.1 { "filter open".into() } else { format!("cutoff {cutoff:.0} Hz") });
     parts.push(format!("env: {}", ENVELOPES[controls.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].0));
     parts.push(if on(&controls.band_limited) { "band-limited" } else { "NAIVE (aliasing)" }.into());
     if on(&controls.detune) {

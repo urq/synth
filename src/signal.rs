@@ -211,6 +211,20 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod testutil {
+    use super::{Ctx, Signal};
+    use crate::osc::{sine, Osc};
+
+    /// How much a processor changes the level of a sine at `hz`, in dB.
+    /// `build` wraps a full-scale sine in the processor under test. The first
+    /// 0.2 s is skipped so the filter has settled.
+    pub fn gain_db_at(build: impl Fn(Osc<f32>) -> Box<dyn Signal>, hz: f32, sample_rate: f32) -> f32 {
+        let ctx = Ctx::new(sample_rate);
+        let mut sig = build(sine(hz));
+        let out: Vec<f32> = (0..(sample_rate as usize)).map(|_| sig.next(&ctx)).skip((0.2 * sample_rate) as usize).collect();
+        let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+        20.0 * (rms / std::f32::consts::FRAC_1_SQRT_2).log10()
+    }
+
     /// Count sign changes. A wave at `f` Hz crosses zero `2·f` times a second,
     /// so this is a cheap, robust pitch meter.
     pub fn zero_crossings(samples: &[f32]) -> usize {

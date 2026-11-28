@@ -3,10 +3,11 @@
 //! Each step adds its new piece here, so it can be played the moment it
 //! exists. Edit freely and re-run `synth play` to hear changes.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::env::{adsr, Adsr};
+use crate::filter::{one_pole, OnePole};
 use crate::noise::{white_noise, WhiteNoise};
 use crate::osc::{osc, Osc, Waveform};
 use crate::signal::{note, Ctx, Mul, Note, Signal, SignalExt};
@@ -51,6 +52,23 @@ pub struct Controls {
     pub noise: AtomicBool,
     /// Index into [`ENVELOPES`].
     pub envelope: AtomicUsize,
+    /// Filter cutoff in Hz, stored as the bits of an `f32` (there's no
+    /// atomic float). Use [`Controls::cutoff`] and [`Controls::set_cutoff`].
+    cutoff_bits: AtomicU32,
+}
+
+/// Cutoff range for the live filter. At the top it's effectively open.
+pub const CUTOFF_RANGE: (f32, f32) = (40.0, 20_000.0);
+
+impl Controls {
+    pub fn cutoff(&self) -> f32 {
+        f32::from_bits(self.cutoff_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn set_cutoff(&self, hz: f32) {
+        let hz = hz.clamp(CUTOFF_RANGE.0, CUTOFF_RANGE.1);
+        self.cutoff_bits.store(hz.to_bits(), Ordering::Relaxed);
+    }
 }
 
 impl Default for Controls {
@@ -62,32 +80,38 @@ impl Default for Controls {
             detune: AtomicBool::new(false),
             noise: AtomicBool::new(false),
             envelope: AtomicUsize::new(0),
+            cutoff_bits: AtomicU32::new(CUTOFF_RANGE.1.to_bits()),
         }
     }
 }
 
-/// Step 7: two oscillators (the second slightly sharp) and a noise source,
-/// mixed according to the controls, then shaped by an envelope (the VCA).
+/// Step 8: two oscillators (the second slightly sharp) and a noise source,
+/// mixed according to the controls, through a one-pole low-pass filter whose
+/// cutoff the arrow keys move, then shaped by an envelope (the VCA).
 pub fn playground_voice(controls: Arc<Controls>) -> Box<dyn Signal> {
     let [a, d, s, r] = ENVELOPES[0].1;
-    Box::new(Playground {
+    let source = Source {
         osc_a: osc(WAVES[0], note()),
         osc_b: osc(WAVES[0], note().scale(DETUNE)),
         noise: white_noise(1),
+        controls: controls.clone(),
+    };
+    Box::new(Playground {
+        filtered: one_pole(source, LiveCutoff(controls.clone())),
         env: adsr(a, d, s, r),
         controls,
     })
 }
 
-struct Playground {
+/// Everything before the filter: the oscillators and noise, mixed.
+struct Source {
     osc_a: Osc<Note>,
     osc_b: Osc<Mul<Note, f32>>,
     noise: WhiteNoise,
-    env: Adsr,
     controls: Arc<Controls>,
 }
 
-impl Signal for Playground {
+impl Signal for Source {
     fn next(&mut self, ctx: &Ctx) -> f32 {
         let c = &self.controls;
         let wave = WAVES[c.wave.load(Ordering::Relaxed) % WAVES.len()];
@@ -96,8 +120,6 @@ impl Signal for Playground {
         self.osc_a.set_band_limited(band_limited);
         self.osc_b.set_wave(wave);
         self.osc_b.set_band_limited(band_limited);
-        let [at, de, su, re] = ENVELOPES[c.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].1;
-        self.env.set(at, de, su, re);
 
         // Always run every part, even when muted, so each keeps its phase
         // and switching one on doesn't start it from a jarring point.
@@ -106,8 +128,30 @@ impl Signal for Playground {
         let n = self.noise.next(ctx);
 
         let tone = if c.detune.load(Ordering::Relaxed) { 0.5 * a + 0.5 * b } else { a };
-        let mixed = if c.noise.load(Ordering::Relaxed) { 0.75 * tone + 0.25 * n } else { tone };
+        if c.noise.load(Ordering::Relaxed) { 0.75 * tone + 0.25 * n } else { tone }
+    }
+}
+
+/// The cutoff knob, as a signal: whatever the window last set.
+struct LiveCutoff(Arc<Controls>);
+
+impl Signal for LiveCutoff {
+    fn next(&mut self, _ctx: &Ctx) -> f32 {
+        self.0.cutoff()
+    }
+}
+
+struct Playground {
+    filtered: OnePole<Source, LiveCutoff>,
+    env: Adsr,
+    controls: Arc<Controls>,
+}
+
+impl Signal for Playground {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        let [at, de, su, re] = ENVELOPES[self.controls.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].1;
+        self.env.set(at, de, su, re);
         // The VCA: the envelope sets the volume, sample by sample.
-        mixed * self.env.next(ctx)
+        self.filtered.next(ctx) * self.env.next(ctx)
     }
 }
