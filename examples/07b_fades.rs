@@ -18,8 +18,11 @@ const RATE: f32 = 44_100.0;
 const HOLD: f32 = 1.0;
 const FADE: f32 = 2.0;
 
+/// A named gain curve over the fade, from t = 0 (start) to t = 1 (end).
+type Fade = (&'static str, fn(f32) -> f32);
+
 fn main() -> anyhow::Result<()> {
-    let fades: [(&str, fn(f32) -> f32); 2] = [
+    let fades: [Fade; 2] = [
         // Straight line from 1 to 0: loses the same *amount* every moment.
         ("linear", |t| 1.0 - t),
         // Loses the same *ratio* every moment: −60 dB over the fade, i.e.
