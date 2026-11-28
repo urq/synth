@@ -19,7 +19,7 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::live::audio::{start_audio, AudioSource};
 use crate::live::keys::KeyTracker;
-use crate::live::voice::{Controls, CUTOFF_RANGE, ENVELOPES, WAVES};
+use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPES, LFO_TARGETS, WAVES};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 230;
@@ -52,6 +52,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
     println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off. V: detuned 2nd oscillator. N: noise.");
     println!("Envelope: P cycles organ → pluck → piano-ish → brass → pad.");
     println!("Filter: hold ↑ / ↓ to sweep the cutoff, ← / → for resonance.");
+    println!("LFO: L cycles off → vibrato → tremolo → filter. O cycles its shape. , / . slower / faster.");
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let down = window.get_keys();
@@ -73,9 +74,15 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
                 flag.fetch_xor(true, Ordering::Relaxed);
             }
         }
-        if down.contains(&Key::P) && !toggles_down.contains(&Key::P) {
-            let next = (controls.envelope.load(Ordering::Relaxed) + 1) % ENVELOPES.len();
-            controls.envelope.store(next, Ordering::Relaxed);
+        // Cycling selectors advance one step per press.
+        for (key, index, len) in [
+            (Key::P, &controls.envelope, ENVELOPES.len()),
+            (Key::L, &controls.lfo_target, LFO_TARGETS.len()),
+            (Key::O, &controls.lfo_shape, LFO_SHAPES.len()),
+        ] {
+            if down.contains(&key) && !toggles_down.contains(&key) {
+                index.store((index.load(Ordering::Relaxed) + 1) % len, Ordering::Relaxed);
+            }
         }
         toggles_down = down.clone();
 
@@ -93,6 +100,12 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
         }
         if down.contains(&Key::Left) {
             controls.set_resonance(controls.resonance() - 0.015);
+        }
+        if down.contains(&Key::Period) {
+            controls.set_lfo_rate(controls.lfo_rate.get() * 1.03);
+        }
+        if down.contains(&Key::Comma) {
+            controls.set_lfo_rate(controls.lfo_rate.get() / 1.03);
         }
 
         // A window that isn't focused never sees key-ups: release everything
@@ -120,6 +133,9 @@ fn title(keys: &KeyTracker, controls: &Controls) -> String {
     let cutoff = controls.cutoff();
     parts.push(if cutoff >= CUTOFF_RANGE.1 { "filter open".into() } else { format!("cutoff {cutoff:.0} Hz") });
     parts.push(format!("res {:.2}", controls.resonance()));
+    if controls.lfo_target() != LfoTarget::Off {
+        parts.push(format!("LFO {:?} {:?} {:.1} Hz", controls.lfo_target(), controls.lfo_shape(), controls.lfo_rate.get()));
+    }
     parts.push(format!("env: {}", ENVELOPES[controls.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].0));
     parts.push(if on(&controls.band_limited) { "band-limited" } else { "NAIVE (aliasing)" }.into());
     if on(&controls.detune) {

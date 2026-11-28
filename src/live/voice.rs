@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use crate::env::{adsr, Adsr};
 use crate::filter::{ladder, Ladder};
+use crate::lfo::{lfo, Lfo, LfoShape};
 use crate::noise::{white_noise, WhiteNoise};
-use crate::osc::{osc, Osc, Waveform};
+use crate::osc::{osc, transpose, Osc, Transpose, Waveform};
 use crate::signal::{note, Ctx, Mul, Note, Signal, SignalExt};
 
 /// The shapes the waveform buttons choose between, in button order.
@@ -36,10 +37,57 @@ pub const ENVELOPES: [(&str, [f32; 4]); 5] = [
     ("pad", [0.8, 0.5, 0.8, 1.5]),
 ];
 
+/// Where the LFO is plugged in, cycled with `L`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LfoTarget {
+    Off,
+    /// Pitch: ±0.03 octaves (about a third of a semitone).
+    Vibrato,
+    /// Volume: swinging between 20% and 100%.
+    Tremolo,
+    /// Filter cutoff: ±2 octaves around the cutoff setting.
+    Filter,
+}
+
+/// LFO destinations in the order `L` cycles through them.
+pub const LFO_TARGETS: [LfoTarget; 4] = [LfoTarget::Off, LfoTarget::Vibrato, LfoTarget::Tremolo, LfoTarget::Filter];
+/// LFO shapes in the order `O` cycles through them.
+pub const LFO_SHAPES: [LfoShape; 5] = [LfoShape::Sine, LfoShape::Triangle, LfoShape::Square, LfoShape::Saw, LfoShape::SampleHold];
+
+/// A number shared between threads that is also a signal: a knob.
+///
+/// The window turns it (`set`); anything holding a clone can read it, and
+/// because it's a [`Signal`] it plugs straight into a cutoff, a pitch, a
+/// level. Stored as the bits of an `f32` in an atomic, since there's no
+/// atomic float.
+#[derive(Debug, Clone, Default)]
+pub struct Knob(Arc<AtomicU32>);
+
+impl Knob {
+    pub fn new(value: f32) -> Self {
+        Self(Arc::new(AtomicU32::new(value.to_bits())))
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn set(&self, value: f32) {
+        self.0.store(value.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl Signal for Knob {
+    fn next(&mut self, _ctx: &Ctx) -> f32 {
+        self.get()
+    }
+}
+
 /// Settings the window changes while you play, shared with the audio thread.
 ///
-/// Each field is an atomic: the simplest thing two threads can share without
-/// either ever waiting. The window writes, the voice reads every sample.
+/// Each field is an atomic (or a [`Knob`], which wraps one): the simplest
+/// thing two threads can share without either ever waiting. The window
+/// writes, the voice reads every sample.
 #[derive(Debug)]
 pub struct Controls {
     /// Index into [`WAVES`].
@@ -52,38 +100,56 @@ pub struct Controls {
     pub noise: AtomicBool,
     /// Index into [`ENVELOPES`].
     pub envelope: AtomicUsize,
-    /// Filter cutoff in Hz, stored as the bits of an `f32` (there's no
-    /// atomic float). Use [`Controls::cutoff`] and [`Controls::set_cutoff`].
-    cutoff_bits: AtomicU32,
-    /// Filter resonance 0..=1, as `f32` bits like the cutoff.
-    resonance_bits: AtomicU32,
+    /// Filter cutoff in Hz.
+    pub cutoff: Knob,
+    /// Filter resonance, 0 to about 1.05.
+    pub resonance: Knob,
+    /// Index into [`LFO_TARGETS`].
+    pub lfo_target: AtomicUsize,
+    /// Index into [`LFO_SHAPES`].
+    pub lfo_shape: AtomicUsize,
+    /// LFO speed in Hz.
+    pub lfo_rate: Knob,
 }
 
 /// Cutoff range for the live filter. At the top it's effectively open.
 pub const CUTOFF_RANGE: (f32, f32) = (40.0, 20_000.0);
+/// LFO rate range in Hz.
+pub const LFO_RATE_RANGE: (f32, f32) = (0.1, 20.0);
 
 impl Controls {
     pub fn cutoff(&self) -> f32 {
-        f32::from_bits(self.cutoff_bits.load(Ordering::Relaxed))
+        self.cutoff.get()
     }
 
     pub fn set_cutoff(&self, hz: f32) {
-        let hz = hz.clamp(CUTOFF_RANGE.0, CUTOFF_RANGE.1);
-        self.cutoff_bits.store(hz.to_bits(), Ordering::Relaxed);
+        self.cutoff.set(hz.clamp(CUTOFF_RANGE.0, CUTOFF_RANGE.1));
     }
 
     pub fn resonance(&self) -> f32 {
-        f32::from_bits(self.resonance_bits.load(Ordering::Relaxed))
+        self.resonance.get()
     }
 
     /// 0 is none, 1 is the edge of self-oscillation; allowed a little past.
     pub fn set_resonance(&self, r: f32) {
-        self.resonance_bits.store(r.clamp(0.0, 1.05).to_bits(), Ordering::Relaxed);
+        self.resonance.set(r.clamp(0.0, 1.05));
+    }
+
+    pub fn set_lfo_rate(&self, hz: f32) {
+        self.lfo_rate.set(hz.clamp(LFO_RATE_RANGE.0, LFO_RATE_RANGE.1));
+    }
+
+    pub fn lfo_target(&self) -> LfoTarget {
+        LFO_TARGETS[self.lfo_target.load(Ordering::Relaxed) % LFO_TARGETS.len()]
+    }
+
+    pub fn lfo_shape(&self) -> LfoShape {
+        LFO_SHAPES[self.lfo_shape.load(Ordering::Relaxed) % LFO_SHAPES.len()]
     }
 }
 
 impl Default for Controls {
-    /// A single band-limited saw.
+    /// A single band-limited saw, filter open, LFO off.
     fn default() -> Self {
         Self {
             wave: AtomicUsize::new(4),
@@ -91,34 +157,44 @@ impl Default for Controls {
             detune: AtomicBool::new(false),
             noise: AtomicBool::new(false),
             envelope: AtomicUsize::new(0),
-            cutoff_bits: AtomicU32::new(CUTOFF_RANGE.1.to_bits()),
-            resonance_bits: AtomicU32::new(0f32.to_bits()),
+            cutoff: Knob::new(CUTOFF_RANGE.1),
+            resonance: Knob::new(0.0),
+            lfo_target: AtomicUsize::new(0),
+            lfo_shape: AtomicUsize::new(0),
+            lfo_rate: Knob::new(5.0),
         }
     }
 }
 
-/// Step 9: two oscillators (the second slightly sharp) and a noise source,
-/// mixed according to the controls, through a Moog-style ladder filter
-/// (↑/↓ cutoff, ←/→ resonance), then shaped by an envelope (the VCA).
+/// Step 10: two oscillators (the second slightly sharp) and a noise source,
+/// through a Moog-style ladder filter, shaped by an envelope, with an LFO
+/// that can be plugged into the pitch, the cutoff or the volume.
 pub fn playground_voice(controls: Arc<Controls>) -> Box<dyn Signal> {
     let [a, d, s, r] = ENVELOPES[0].1;
+    // Patch points the LFO drives. Each is a knob the voice turns itself,
+    // sample by sample, and the parts below read.
+    let pitch_mod = Knob::new(0.0); // octaves
+    let cutoff_mod = Knob::new(0.0); // octaves
     let source = Source {
-        osc_a: osc(WAVES[0], note()),
-        osc_b: osc(WAVES[0], note().scale(DETUNE)),
+        osc_a: osc(WAVES[0], transpose(note(), pitch_mod.clone())),
+        osc_b: osc(WAVES[0], transpose(note().scale(DETUNE), pitch_mod.clone())),
         noise: white_noise(1),
         controls: controls.clone(),
     };
     Box::new(Playground {
-        filtered: ladder(source, LiveCutoff(controls.clone()), LiveResonance(controls.clone())),
+        filtered: ladder(source, transpose(controls.cutoff.clone(), cutoff_mod.clone()), controls.resonance.clone()),
         env: adsr(a, d, s, r),
+        lfo: lfo(LfoShape::Sine, 5.0),
+        pitch_mod,
+        cutoff_mod,
         controls,
     })
 }
 
 /// Everything before the filter: the oscillators and noise, mixed.
 struct Source {
-    osc_a: Osc<Note>,
-    osc_b: Osc<Mul<Note, f32>>,
+    osc_a: Osc<Transpose<Note, Knob>>,
+    osc_b: Osc<Transpose<Mul<Note, f32>, Knob>>,
     noise: WhiteNoise,
     controls: Arc<Controls>,
 }
@@ -144,35 +220,31 @@ impl Signal for Source {
     }
 }
 
-/// The cutoff knob, as a signal: whatever the window last set.
-struct LiveCutoff(Arc<Controls>);
-
-impl Signal for LiveCutoff {
-    fn next(&mut self, _ctx: &Ctx) -> f32 {
-        self.0.cutoff()
-    }
-}
-
-/// The resonance knob, as a signal.
-struct LiveResonance(Arc<Controls>);
-
-impl Signal for LiveResonance {
-    fn next(&mut self, _ctx: &Ctx) -> f32 {
-        self.0.resonance()
-    }
-}
-
 struct Playground {
-    filtered: Ladder<Source, LiveCutoff, LiveResonance>,
+    filtered: Ladder<Source, Transpose<Knob, Knob>, Knob>,
     env: Adsr,
+    lfo: Lfo,
+    pitch_mod: Knob,
+    cutoff_mod: Knob,
     controls: Arc<Controls>,
 }
 
 impl Signal for Playground {
     fn next(&mut self, ctx: &Ctx) -> f32 {
-        let [at, de, su, re] = ENVELOPES[self.controls.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].1;
+        let c = &self.controls;
+        let [at, de, su, re] = ENVELOPES[c.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].1;
         self.env.set(at, de, su, re);
-        // The VCA: the envelope sets the volume, sample by sample.
-        self.filtered.next(ctx) * self.env.next(ctx)
+
+        // The LFO runs first; its value is routed to one destination.
+        self.lfo.set_rate(c.lfo_rate.get());
+        self.lfo.set_shape(c.lfo_shape());
+        let wobble = self.lfo.next(ctx);
+        let target = c.lfo_target();
+        self.pitch_mod.set(if target == LfoTarget::Vibrato { 0.03 * wobble } else { 0.0 });
+        self.cutoff_mod.set(if target == LfoTarget::Filter { 2.0 * wobble } else { 0.0 });
+        let tremolo = if target == LfoTarget::Tremolo { 0.6 + 0.4 * wobble } else { 1.0 };
+
+        // The VCA: the envelope (and tremolo) set the volume, sample by sample.
+        self.filtered.next(ctx) * self.env.next(ctx) * tremolo
     }
 }
