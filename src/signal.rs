@@ -259,7 +259,8 @@ pub(crate) mod testutil {
     pub fn gain_db_at(build: impl Fn(Osc<f32>) -> Box<dyn Signal>, hz: f32, sample_rate: f32) -> f32 {
         let ctx = Ctx::new(sample_rate);
         let mut sig = build(sine(hz));
-        let out: Vec<f32> = (0..(sample_rate as usize)).map(|_| sig.next(&ctx)).skip((0.2 * sample_rate) as usize).collect();
+        let out: Vec<f32> =
+            (0..(sample_rate as usize)).map(|_| sig.next(&ctx)).skip((0.2 * sample_rate) as usize).collect();
         let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
         20.0 * (rms / std::f32::consts::FRAC_1_SQRT_2).log10()
     }

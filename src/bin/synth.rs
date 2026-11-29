@@ -8,13 +8,13 @@ use clap::{Parser, Subcommand};
 
 use synth::engine::{Engine, PreparedPatch, MAX_VOICES};
 use synth::event::{key_from_name, NoteEvent};
-use synth::midi::load_midi;
 use synth::live::{
     self,
     player::SimplePlayer,
     voice::{playground_voice, Controls},
     Panel,
 };
+use synth::midi::load_midi;
 use synth::patch::{Patch, VoiceMode};
 use synth::plot::{plot_spectrum, plot_waveform};
 use synth::render::{render_events, write_wav, TimedEvent};
@@ -83,7 +83,11 @@ fn main() -> anyhow::Result<()> {
                 (None, Some(path)) => {
                     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
                     let events = load_midi(&bytes).with_context(|| format!("in {}", path.display()))?;
-                    let what = format!("{}, {} notes", path.display(), events.iter().filter(|e| matches!(e.event, NoteEvent::On { .. })).count());
+                    let what = format!(
+                        "{}, {} notes",
+                        path.display(),
+                        events.iter().filter(|e| matches!(e.event, NoteEvent::On { .. })).count()
+                    );
                     (events, what)
                 }
                 (None, None) => unreachable!("clap requires --notes or --midi"),

@@ -33,10 +33,14 @@ fn main() -> anyhow::Result<()> {
     println!("Gain during the fade (t = fraction of the fade):\n");
     println!("  {:<12} {:>10} {:>10} {:>10} {:>10} {:>10}", "", "t=0.25", "t=0.5", "t=0.75", "t=0.9", "t=0.99");
     for (name, gain) in fades {
-        let cells: Vec<String> = [0.25, 0.5, 0.75, 0.9, 0.99].iter().map(|&t| format!("{:>7.1} dB", 20.0 * gain(t).log10())).collect();
+        let cells: Vec<String> =
+            [0.25, 0.5, 0.75, 0.9, 0.99].iter().map(|&t| format!("{:>7.1} dB", 20.0 * gain(t).log10())).collect();
         println!("  {name:<12} {}", cells.join(" "));
 
-        for (tone_name, tone) in [("sine", render(&mut sine(330.0), &Ctx::new(RATE), HOLD + FADE)), ("saw", render(&mut saw(110.0), &Ctx::new(RATE), HOLD + FADE))] {
+        for (tone_name, tone) in [
+            ("sine", render(&mut sine(330.0), &Ctx::new(RATE), HOLD + FADE)),
+            ("saw", render(&mut saw(110.0), &Ctx::new(RATE), HOLD + FADE)),
+        ] {
             let faded: Vec<f32> = tone
                 .iter()
                 .enumerate()

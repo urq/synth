@@ -168,8 +168,12 @@ fn headroom() -> anyhow::Result<()> {
     let up_clip_down: Vec<f32> = s.iter().map(|x| (x * 4.0).clamp(-1.0, 1.0) * 0.25).collect();
     let max_err = s.iter().zip(&up_down).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     println!("  ×4 then ×¼: largest difference from the original = {max_err:.1e} (i.e. none)");
-    save("8_clipped_then_turned_down", &up_clip_down.iter().map(|x| x * 1.2).collect::<Vec<_>>(), 44_100,
-         "clipped in the middle: turning down afterwards doesn't undo it")?;
+    save(
+        "8_clipped_then_turned_down",
+        &up_clip_down.iter().map(|x| x * 1.2).collect::<Vec<_>>(),
+        44_100,
+        "clipped in the middle: turning down afterwards doesn't undo it",
+    )?;
     println!();
     Ok(())
 }

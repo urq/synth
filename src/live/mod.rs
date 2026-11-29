@@ -18,8 +18,8 @@ pub mod spectrum;
 pub mod voice;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
@@ -258,7 +258,11 @@ fn title(keys: &KeyTracker, controls: &Controls) -> String {
 /// We assume focus there; a note stuck by switching apps mid-press is cleared
 /// by tapping its key again or pressing Space.
 fn has_focus(window: &Window) -> bool {
-    if cfg!(target_os = "macos") { true } else { window.is_active() }
+    if cfg!(target_os = "macos") {
+        true
+    } else {
+        window.is_active()
+    }
 }
 
 /// Which waveform button, if any, is at window position (x, y).

@@ -27,7 +27,10 @@ fn main() -> anyhow::Result<()> {
     ];
 
     println!("Harmonic levels (dB relative to the fundamental) at 220 Hz:\n");
-    println!("  {:<12} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", "", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th");
+    println!(
+        "  {:<12} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"
+    );
 
     let mut all = Vec::new();
     for (name, wave) in shapes {
@@ -39,7 +42,8 @@ fn main() -> anyhow::Result<()> {
         plot_spectrum(Path::new(&format!("out/03/{name}_spectrum.png")), &samples, RATE)?;
 
         let levels = harmonic_levels(&samples, 8);
-        let cells: Vec<String> = levels.iter().map(|db| if *db < -60.0 { format!("{:>6}", "–") } else { format!("{db:>6.1}") }).collect();
+        let cells: Vec<String> =
+            levels.iter().map(|db| if *db < -60.0 { format!("{:>6}", "–") } else { format!("{db:>6.1}") }).collect();
         println!("  {name:<12} {}", cells.join(" "));
 
         all.extend(scaled(&samples));
@@ -63,9 +67,8 @@ fn scaled(samples: &[f32]) -> Vec<f32> {
 /// Level of each of the first `count` harmonics, in dB relative to the first.
 fn harmonic_levels(samples: &[f32], count: usize) -> Vec<f32> {
     let spec = spectrum_db(samples, RATE);
-    let level_near = |hz: f32| {
-        spec.iter().filter(|(f, _)| (f - hz).abs() <= 3.0).map(|&(_, db)| db).fold(f32::MIN, f32::max)
-    };
+    let level_near =
+        |hz: f32| spec.iter().filter(|(f, _)| (f - hz).abs() <= 3.0).map(|&(_, db)| db).fold(f32::MIN, f32::max);
     let fundamental = level_near(HZ);
     (1..=count).map(|n| level_near(HZ * n as f32) - fundamental).collect()
 }

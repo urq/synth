@@ -36,7 +36,10 @@ fn main() -> anyhow::Result<()> {
     // 4. Self-oscillation: no input at all except one click to start it.
     //    Past full resonance the filter rings forever as a pure sine at the
     //    cutoff, so sweeping the cutoff plays a whistle.
-    save("4_self_oscillation_whistle", &render(&mut Impulse(true).ladder(Sweep::new(300.0, 1500.0, 4.0), 1.05), &ctx, 4.0))?;
+    save(
+        "4_self_oscillation_whistle",
+        &render(&mut Impulse(true).ladder(Sweep::new(300.0, 1500.0, 4.0), 1.05), &ctx, 4.0),
+    )?;
 
     // 5. The Moog bass loss: turning up resonance thins the low end, because
     //    the feedback subtracts lows too. Same note, res 0 vs 0.9.
@@ -78,7 +81,11 @@ struct Impulse(bool);
 
 impl Signal for Impulse {
     fn next(&mut self, _ctx: &Ctx) -> f32 {
-        if std::mem::replace(&mut self.0, false) { 1.0 } else { 0.0 }
+        if std::mem::replace(&mut self.0, false) {
+            1.0
+        } else {
+            0.0
+        }
     }
 }
 

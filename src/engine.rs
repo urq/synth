@@ -335,8 +335,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::NoteEvent::{Off, On};
     use crate::env::Stage;
+    use crate::event::NoteEvent::{Off, On};
     use crate::patch::{EnvParams, OscParams, Patch, WaveKind};
 
     const RATE: f32 = 48_000.0;

@@ -60,6 +60,10 @@ struct HardGate;
 
 impl Signal for HardGate {
     fn next(&mut self, ctx: &Ctx) -> f32 {
-        if ctx.gate { 1.0 } else { 0.0 }
+        if ctx.gate {
+            1.0
+        } else {
+            0.0
+        }
     }
 }

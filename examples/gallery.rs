@@ -25,7 +25,11 @@ fn main() -> anyhow::Result<()> {
     let mut sections: BTreeMap<String, BTreeMap<String, Card>> = BTreeMap::new();
     for path in files_under(Path::new(OUT))? {
         let rel = path.strip_prefix(OUT)?.to_string_lossy().replace('\\', "/");
-        let section = path.parent().and_then(|p| p.strip_prefix(OUT).ok()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let section = path
+            .parent()
+            .and_then(|p| p.strip_prefix(OUT).ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         match path.extension().and_then(|e| e.to_str()) {
             Some("wav") => sections.entry(section).or_default().entry(stem).or_default().wav = Some(rel),
@@ -72,7 +76,11 @@ fn files_under(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.is_dir() { out.extend(files_under(&path)?) } else { out.push(path) }
+        if path.is_dir() {
+            out.extend(files_under(&path)?)
+        } else {
+            out.push(path)
+        }
     }
     out.sort();
     Ok(out)

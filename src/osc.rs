@@ -125,7 +125,9 @@ pub enum Waveform {
     /// `width` is the fraction of each cycle spent high: 0.5 is a square,
     /// smaller values give thinner pulses. Clamped to 0.01..=0.99, since a
     /// pulse that's always high or always low is silence.
-    Square { width: f32 },
+    Square {
+        width: f32,
+    },
 }
 
 impl Waveform {
@@ -141,7 +143,11 @@ impl Waveform {
             // Offset by ½ so it crosses 0 at the start of the cycle.
             Waveform::Saw => 2.0 * (phase + 0.5).fract() - 1.0,
             Waveform::Square { width } => {
-                if phase < width.clamp(0.01, 0.99) { 1.0 } else { -1.0 }
+                if phase < width.clamp(0.01, 0.99) {
+                    1.0
+                } else {
+                    -1.0
+                }
             }
         }
     }

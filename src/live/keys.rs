@@ -175,7 +175,10 @@ mod tests {
     fn space_releases_everything() {
         let mut t = KeyTracker::new();
         t.update(&[Key::A, Key::D]);
-        assert_eq!(t.update(&[Key::A, Key::D, Key::Space]), vec![NoteEvent::Off { key: 60 }, NoteEvent::Off { key: 64 }]);
+        assert_eq!(
+            t.update(&[Key::A, Key::D, Key::Space]),
+            vec![NoteEvent::Off { key: 60 }, NoteEvent::Off { key: 64 }]
+        );
         // Still-held keys don't restart until pressed again.
         assert_eq!(t.update(&[Key::A, Key::D]), vec![]);
         assert_eq!(t.update(&[]), vec![]);

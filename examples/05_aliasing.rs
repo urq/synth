@@ -38,7 +38,11 @@ fn main() -> anyhow::Result<()> {
     // 3. How much aliasing, measured: total power between the true harmonics.
     println!("Alias power (dB, lower is better), naive → PolyBLEP:\n");
     println!("  {:<14} {:>22} {:>22} {:>22}", "", "A3 220 Hz", "A5 880 Hz", "A7 3520 Hz");
-    for (name, wave) in [("saw", Waveform::Saw), ("square", Waveform::Square { width: 0.5 }), ("pulse 15%", Waveform::Square { width: 0.15 })] {
+    for (name, wave) in [
+        ("saw", Waveform::Saw),
+        ("square", Waveform::Square { width: 0.5 }),
+        ("pulse 15%", Waveform::Square { width: 0.15 }),
+    ] {
         let cells: Vec<String> = [220.0, 880.0, 3520.0]
             .iter()
             .map(|&hz| {

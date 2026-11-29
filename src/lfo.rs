@@ -94,7 +94,13 @@ impl Signal for Lfo {
             LfoShape::Sine => (TAU * p).sin(),
             LfoShape::Triangle => 1.0 - 4.0 * ((p + 0.25).fract() - 0.5).abs(),
             LfoShape::Saw => 2.0 * p - 1.0,
-            LfoShape::Square => if p < 0.5 { 1.0 } else { -1.0 },
+            LfoShape::Square => {
+                if p < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
             LfoShape::SampleHold => self.held,
         };
         self.phase += self.rate_hz / ctx.sample_rate;
@@ -114,7 +120,8 @@ mod tests {
     use crate::signal::{testutil::zero_crossings, Ctx};
 
     const RATE: f32 = 48_000.0;
-    const SHAPES: [LfoShape; 5] = [LfoShape::Sine, LfoShape::Triangle, LfoShape::Saw, LfoShape::Square, LfoShape::SampleHold];
+    const SHAPES: [LfoShape; 5] =
+        [LfoShape::Sine, LfoShape::Triangle, LfoShape::Saw, LfoShape::Square, LfoShape::SampleHold];
 
     #[test]
     fn lfo_rate_is_correct() {

@@ -54,7 +54,9 @@ pub fn load_midi(bytes: &[u8]) -> anyhow::Result<Vec<TimedEvent>> {
     let smf = Smf::parse(bytes)?;
     let tpq = match smf.header.timing {
         Timing::Metrical(t) => t.as_int(),
-        Timing::Timecode(..) => bail!("this MIDI file is timed in SMPTE frames, which isn't supported; re-export it with beat-based timing"),
+        Timing::Timecode(..) => {
+            bail!("this MIDI file is timed in SMPTE frames, which isn't supported; re-export it with beat-based timing")
+        }
     };
     if smf.header.format == Format::Sequential {
         bail!("format 2 MIDI files (independent sequences) aren't supported; export as format 0 or 1");
@@ -84,7 +86,9 @@ pub fn load_midi(bytes: &[u8]) -> anyhow::Result<Vec<TimedEvent>> {
                 MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
                     NoteEvent::On { key: key.as_int(), velocity: vel.as_int() as f32 / 127.0 }
                 }
-                MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => NoteEvent::Off { key: key.as_int() },
+                MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
+                    NoteEvent::Off { key: key.as_int() }
+                }
                 _ => continue,
             };
             events.push(TimedEvent { time_s: ticks_to_seconds(tick, &tempo_map, tpq) as f32, event });
@@ -129,10 +133,22 @@ mod tests {
         TrackEvent { delta: delta.into(), kind }
     }
     fn note_on(delta: u32, key: u8, vel: u8) -> TrackEvent<'static> {
-        ev(delta, TrackEventKind::Midi { channel: 0.into(), message: MidiMessage::NoteOn { key: key.into(), vel: vel.into() } })
+        ev(
+            delta,
+            TrackEventKind::Midi {
+                channel: 0.into(),
+                message: MidiMessage::NoteOn { key: key.into(), vel: vel.into() },
+            },
+        )
     }
     fn note_off(delta: u32, key: u8) -> TrackEvent<'static> {
-        ev(delta, TrackEventKind::Midi { channel: 0.into(), message: MidiMessage::NoteOff { key: key.into(), vel: 0.into() } })
+        ev(
+            delta,
+            TrackEventKind::Midi {
+                channel: 0.into(),
+                message: MidiMessage::NoteOff { key: key.into(), vel: 0.into() },
+            },
+        )
     }
     fn tempo(delta: u32, us_per_quarter: u32) -> TrackEvent<'static> {
         ev(delta, TrackEventKind::Meta(MetaMessage::Tempo(us_per_quarter.into())))
@@ -186,7 +202,10 @@ mod tests {
     #[test]
     fn format1_merges_tracks() {
         // Track 0 holds the tempo (60 BPM); track 1 the notes.
-        let bytes = metrical(vec![vec![tempo(0, 1_000_000)], vec![note_on(0, 60, 64), note_off(480, 60), note_on(0, 64, 64), note_off(480, 64)]]);
+        let bytes = metrical(vec![
+            vec![tempo(0, 1_000_000)],
+            vec![note_on(0, 60, 64), note_off(480, 60), note_on(0, 64, 64), note_off(480, 64)],
+        ]);
         let events = load_midi(&bytes).unwrap();
         let times: Vec<f32> = events.iter().map(|e| e.time_s).collect();
         assert_eq!(times, vec![0.0, 1.0, 1.0, 2.0], "tempo from track 0 applies to track 1");

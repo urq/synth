@@ -42,7 +42,8 @@ fn main() -> anyhow::Result<()> {
     // Read it back with our loader and render it through two patches.
     let events = load_midi(&bytes)?;
     println!("demo_bassline.mid: {} events, last at {:.2} s", events.len(), events.last().unwrap().time_s);
-    for (name, toml) in [("bass", include_str!("../patches/bass.toml")), ("lead", include_str!("../patches/lead.toml"))] {
+    for (name, toml) in [("bass", include_str!("../patches/bass.toml")), ("lead", include_str!("../patches/lead.toml"))]
+    {
         let patch = Patch::from_toml(toml)?.clamped();
         let mut engine = Engine::new(PreparedPatch::new(&patch), RATE);
         let samples = render_events(&mut engine, &events, 5.0);
@@ -66,7 +67,11 @@ fn write_smf(tracks: Vec<Vec<TrackEvent<'static>>>) -> anyhow::Result<Vec<u8>> {
 }
 
 fn note(delta: u32, key: u8, vel: u8, on: bool) -> TrackEvent<'static> {
-    let message = if on { MidiMessage::NoteOn { key: key.into(), vel: vel.into() } } else { MidiMessage::NoteOff { key: key.into(), vel: 0.into() } };
+    let message = if on {
+        MidiMessage::NoteOn { key: key.into(), vel: vel.into() }
+    } else {
+        MidiMessage::NoteOff { key: key.into(), vel: 0.into() }
+    };
     TrackEvent { delta: delta.into(), kind: TrackEventKind::Midi { channel: 0.into(), message } }
 }
 

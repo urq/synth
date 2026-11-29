@@ -53,7 +53,8 @@ pub enum LfoTarget {
 /// LFO destinations in the order `L` cycles through them.
 pub const LFO_TARGETS: [LfoTarget; 4] = [LfoTarget::Off, LfoTarget::Vibrato, LfoTarget::Tremolo, LfoTarget::Filter];
 /// LFO shapes in the order `O` cycles through them.
-pub const LFO_SHAPES: [LfoShape; 5] = [LfoShape::Sine, LfoShape::Triangle, LfoShape::Square, LfoShape::Saw, LfoShape::SampleHold];
+pub const LFO_SHAPES: [LfoShape; 5] =
+    [LfoShape::Sine, LfoShape::Triangle, LfoShape::Square, LfoShape::Saw, LfoShape::SampleHold];
 
 /// Settings the window changes while you play, shared with the audio thread.
 ///
@@ -188,7 +189,11 @@ impl Signal for Source {
         let n = self.noise.next(ctx);
 
         let tone = if c.detune.load(Ordering::Relaxed) { 0.5 * a + 0.5 * b } else { a };
-        if c.noise.load(Ordering::Relaxed) { 0.75 * tone + 0.25 * n } else { tone }
+        if c.noise.load(Ordering::Relaxed) {
+            0.75 * tone + 0.25 * n
+        } else {
+            tone
+        }
     }
 }
 

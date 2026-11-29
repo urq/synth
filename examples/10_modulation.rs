@@ -32,25 +32,36 @@ fn main() -> anyhow::Result<()> {
 
     // 3. Wub: a low saw through a resonant filter whose cutoff a 3 Hz sine
     //    swings between 400 and 2000 Hz.
-    let mut wub = saw(note()).mix(saw(note().scale(1.005)), 0.5).ladder(lfo(LfoShape::Sine, 3.0).scale(800.0).offset(1200.0), 0.6).mul(organ());
+    let mut wub = saw(note())
+        .mix(saw(note().scale(1.005)), 0.5)
+        .ladder(lfo(LfoShape::Sine, 3.0).scale(800.0).offset(1200.0), 0.6)
+        .mul(organ());
     save("3_wub", &render_note(&mut wub, a1, 4.0, 0.3), 4.0)?;
 
     // 4. A filter envelope: a second ADSR, plugged into the cutoff instead of
     //    the volume. Each note starts bright and closes down: the classic
     //    synth pluck/bass. Cutoff = 300 Hz + 3000 Hz × envelope.
-    let mut pluck = saw(note()).ladder(adsr(0.002, 0.25, 0.0, 0.2).scale(3000.0).offset(300.0), 0.5).mul(adsr(0.002, 0.4, 0.6, 0.2));
-    let notes: Vec<f32> = [55.0, 55.0, 82.4, 73.4].iter().flat_map(|&f| render_note(&mut pluck, Ctx { freq: f, ..Ctx::new(RATE) }, 0.3, 0.2)).collect();
+    let mut pluck = saw(note())
+        .ladder(adsr(0.002, 0.25, 0.0, 0.2).scale(3000.0).offset(300.0), 0.5)
+        .mul(adsr(0.002, 0.4, 0.6, 0.2));
+    let notes: Vec<f32> = [55.0, 55.0, 82.4, 73.4]
+        .iter()
+        .flat_map(|&f| render_note(&mut pluck, Ctx { freq: f, ..Ctx::new(RATE) }, 0.3, 0.2))
+        .collect();
     save("4_filter_envelope_bass", &notes, 2.0)?;
 
     // 5. Sample-and-hold into the cutoff: a new random cutoff 8 times a
     //    second. The "computer thinking" sound.
-    let mut burble = square(note()).ladder(lfo(LfoShape::SampleHold, 8.0).scale(1500.0).offset(1800.0), 0.7).mul(organ());
+    let mut burble =
+        square(note()).ladder(lfo(LfoShape::SampleHold, 8.0).scale(1500.0).offset(1800.0), 0.7).mul(organ());
     save("5_sample_hold_filter", &render_note(&mut burble, a3, 4.0, 0.3), 4.0)?;
 
     // 6. A square LFO on pitch: jumps between two notes, a trill. The LFO's
     //    −1/+1 becomes 0 or 0.25 octaves; a quarter octave is 3 semitones,
     //    a minor third.
-    let mut trill = square(transpose(note(), lfo(LfoShape::Square, 7.0).scale(0.125).offset(0.125))).ladder(2500.0, 0.0).mul(organ());
+    let mut trill = square(transpose(note(), lfo(LfoShape::Square, 7.0).scale(0.125).offset(0.125)))
+        .ladder(2500.0, 0.0)
+        .mul(organ());
     save("6_square_lfo_trill", &render_note(&mut trill, a3, 2.0, 0.3), 2.0)?;
 
     println!("wrote out/10/*.wav and *.png");
