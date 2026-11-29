@@ -6,12 +6,14 @@
 //!   times a second, and turns changes into note events and settings;
 //! - the **audio thread** (see [`audio`]) receives those events and makes
 //!   sound, without ever waiting on the main thread. It sends every sample
-//!   back for the window's oscilloscope (see [`scope`]).
+//!   back for the window's oscilloscope (see [`scope`]) and spectrum
+//!   analyzer (see [`spectrum`]).
 
 pub mod audio;
 pub mod keys;
 pub mod player;
 pub mod scope;
+pub mod spectrum;
 pub mod voice;
 
 use std::sync::atomic::Ordering;
@@ -22,14 +24,17 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 use crate::live::audio::{start_audio, AudioSource};
 use crate::live::keys::KeyTracker;
 use crate::live::scope::Scope;
+use crate::live::spectrum::{Spectrum, FFT_SIZE};
 use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPES, LFO_TARGETS, WAVES};
+use crate::plot::spectrum_db;
 
 const WIDTH: usize = 640;
-const HEIGHT: usize = 370;
+const HEIGHT: usize = 510;
 /// Height of the waveform button row at the top; the piano sits below it.
 const BUTTONS_H: usize = 60;
-/// Where the piano ends; the oscilloscope fills the window below it.
+/// Where the piano ends; the oscilloscope sits below it, then the spectrum.
 const PIANO_BOTTOM: usize = 220;
+const SCOPE_BOTTOM: usize = 360;
 /// Room for far more events than a person can produce between batches.
 const EVENT_QUEUE: usize = 1024;
 /// About 0.7 s of samples at 48 kHz: plenty of slack for the window, which
@@ -43,6 +48,7 @@ const WHITE: u32 = 0xeeeeee;
 const BLACK: u32 = 0x333333;
 const LIT: u32 = 0x4a90e2;
 const TRACE: u32 = 0x7ed321;
+const GRID: u32 = 0x3a3a3a;
 
 /// What the window is playing, which decides what it shows.
 pub enum Panel {
@@ -61,6 +67,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
     let (to_scope, mut from_audio) = rtrb::RingBuffer::new(SCOPE_QUEUE);
     let (_stream, sample_rate) = start_audio(make, from_main, to_scope)?;
     let mut scope = Scope::new(sample_rate);
+    let mut analyzer = Spectrum::new(SPECTRUM_W);
 
     let mut window = Window::new("synth", WIDTH, HEIGHT, WindowOptions::default())?;
     window.set_target_fps(60);
@@ -69,6 +76,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
     let mut mouse_was_down = false;
     let mut toggles_down: Vec<Key> = Vec::new();
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
+    println!("Spectrum: 20 Hz – 20 kHz left to right, grid lines at 100 Hz, 1 kHz, 10 kHz and every 20 dB.");
     if let Panel::Playground(_) = panel {
         print_playground_help();
     }
@@ -101,6 +109,11 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
         draw_keyboard(&mut pixels, &down);
         scope.drain(&mut from_audio);
         draw_scope(&mut pixels, scope.sweep());
+        let newest = scope.newest(FFT_SIZE);
+        if newest.len() == FFT_SIZE {
+            analyzer.update(&spectrum::columns(&spectrum_db(newest, sample_rate), SPECTRUM_W));
+        }
+        draw_spectrum(&mut pixels, analyzer.levels());
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
     Ok(())
@@ -281,7 +294,7 @@ fn draw_keyboard(pixels: &mut [u32], down: &[Key]) {
 /// The oscilloscope: one sweep of samples across the window's full width,
 /// +1 at the top of the panel and −1 at the bottom, with a line at zero.
 fn draw_scope(pixels: &mut [u32], sweep: &[f32]) {
-    let (top, bottom) = (PIANO_BOTTOM + 10, HEIGHT - 10);
+    let (top, bottom) = (PIANO_BOTTOM + 10, SCOPE_BOTTOM);
     fill(pixels, 4, WIDTH - 4, top, bottom, PANEL);
     let (mid, amp) = ((top + bottom) as f32 / 2.0, (bottom - top) as f32 / 2.0 - 2.0);
     fill(pixels, 4, WIDTH - 4, mid as usize, mid as usize + 1, BLACK);
@@ -297,6 +310,28 @@ fn draw_scope(pixels: &mut [u32], sweep: &[f32]) {
         };
         fill(pixels, x, x + 1, a, b + 1, TRACE);
         prev = Some(y);
+    }
+}
+
+/// The spectrum panel's left edge and width: the full window minus margins.
+const SPECTRUM_X: usize = 4;
+const SPECTRUM_W: usize = WIDTH - 8;
+
+/// The spectrum analyzer: one bar per column, 0 dB at the top of the panel
+/// and the floor at the bottom, over a grid (see [`spectrum`]).
+fn draw_spectrum(pixels: &mut [u32], levels: &[f32]) {
+    let (top, bottom) = (SCOPE_BOTTOM + 10, HEIGHT - 10);
+    fill(pixels, SPECTRUM_X, SPECTRUM_X + SPECTRUM_W, top, bottom, PANEL);
+    let y_of = |db: f32| top + ((db / spectrum::FLOOR_DB).clamp(0.0, 1.0) * (bottom - top) as f32) as usize;
+    for db in [-20.0, -40.0, -60.0, -80.0] {
+        fill(pixels, SPECTRUM_X, SPECTRUM_X + SPECTRUM_W, y_of(db), y_of(db) + 1, GRID);
+    }
+    for hz in [100.0, 1000.0, 10_000.0] {
+        let x = SPECTRUM_X + spectrum::column_of(hz, SPECTRUM_W);
+        fill(pixels, x, x + 1, top, bottom, GRID);
+    }
+    for (i, &db) in levels.iter().enumerate() {
+        fill(pixels, SPECTRUM_X + i, SPECTRUM_X + i + 1, y_of(db), bottom, LIT);
     }
 }
 

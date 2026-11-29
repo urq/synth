@@ -17,6 +17,8 @@
 //! between those crossings and the picture flickers; real scopes add a
 //! trigger *level* and *holdoff* controls for exactly this.
 
+use crate::live::spectrum::FFT_SIZE;
+
 /// How much of the signal one sweep shows.
 const VIEW_S: f32 = 0.020;
 /// How far back to look for a trigger: long enough to hold one full cycle
@@ -68,10 +70,16 @@ impl Scope {
         while let Ok(s) = from_audio.pop() {
             self.history.push(s);
         }
-        let keep = self.view + self.search;
+        // The spectrum analyzer reads from here too, so keep enough for it.
+        let keep = (self.view + self.search).max(FFT_SIZE);
         if self.history.len() > keep {
             self.history.drain(..self.history.len() - keep);
         }
+    }
+
+    /// The newest `n` samples (fewer in the first moments), oldest first.
+    pub fn newest(&self, n: usize) -> &[f32] {
+        &self.history[self.history.len().saturating_sub(n)..]
     }
 
     /// The samples for one sweep: starting at an upward crossing if there is
