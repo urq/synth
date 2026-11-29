@@ -44,12 +44,14 @@ impl AudioSource for Engine {
 /// Open the default output device and start pulling samples from a source.
 ///
 /// `make` receives the device's sample rate and builds the source, so the
-/// source never has to guess the rate. Audio stops when the returned stream
-/// is dropped.
+/// source never has to guess the rate. Every output sample is also copied
+/// into `scope` for the window to draw. Returns the stream and its sample
+/// rate; audio stops when the stream is dropped.
 pub fn start_audio<A: AudioSource>(
     make: impl FnOnce(f32) -> A,
     mut events: rtrb::Consumer<NoteEvent>,
-) -> anyhow::Result<cpal::Stream> {
+    mut scope: rtrb::Producer<f32>,
+) -> anyhow::Result<(cpal::Stream, f32)> {
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let supported = device.default_output_config()?;
     anyhow::ensure!(
@@ -66,7 +68,8 @@ pub fn start_audio<A: AudioSource>(
     };
     let config = StreamConfig { buffer_size, ..supported.into() };
     let channels = config.channels as usize;
-    let mut source = make(config.sample_rate as f32);
+    let sample_rate = config.sample_rate as f32;
+    let mut source = make(sample_rate);
 
     let stream = device.build_output_stream(
         config,
@@ -76,14 +79,19 @@ pub fn start_audio<A: AudioSource>(
             }
             // Our synth is mono; copy each sample to every speaker channel.
             for frame in data.chunks_mut(channels) {
-                frame.fill(source.next_sample());
+                let s = source.next_sample();
+                frame.fill(s);
+                // If the window has fallen behind and the scope queue is
+                // full, drop the sample: a gap in the picture is harmless,
+                // waiting for the window would make a gap in the sound.
+                let _ = scope.push(s);
             }
         },
         |err| eprintln!("audio stream error: {err}"),
         None,
     )?;
     stream.play()?;
-    Ok(stream)
+    Ok((stream, sample_rate))
 }
 
 #[cfg(test)]

@@ -5,11 +5,13 @@
 //! - the **main thread** owns the window, reads the keyboard and mouse ~60
 //!   times a second, and turns changes into note events and settings;
 //! - the **audio thread** (see [`audio`]) receives those events and makes
-//!   sound, without ever waiting on the main thread.
+//!   sound, without ever waiting on the main thread. It sends every sample
+//!   back for the window's oscilloscope (see [`scope`]).
 
 pub mod audio;
 pub mod keys;
 pub mod player;
+pub mod scope;
 pub mod voice;
 
 use std::sync::atomic::Ordering;
@@ -19,14 +21,20 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::live::audio::{start_audio, AudioSource};
 use crate::live::keys::KeyTracker;
+use crate::live::scope::Scope;
 use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPES, LFO_TARGETS, WAVES};
 
 const WIDTH: usize = 640;
-const HEIGHT: usize = 230;
+const HEIGHT: usize = 370;
 /// Height of the waveform button row at the top; the piano sits below it.
 const BUTTONS_H: usize = 60;
+/// Where the piano ends; the oscilloscope fills the window below it.
+const PIANO_BOTTOM: usize = 220;
 /// Room for far more events than a person can produce between batches.
 const EVENT_QUEUE: usize = 1024;
+/// About 0.7 s of samples at 48 kHz: plenty of slack for the window, which
+/// empties it 60 times a second.
+const SCOPE_QUEUE: usize = 32_768;
 
 const BG: u32 = 0x1e1e1e;
 const PANEL: u32 = 0x2c2c2c;
@@ -34,6 +42,7 @@ const INK: u32 = 0xd8d8d8;
 const WHITE: u32 = 0xeeeeee;
 const BLACK: u32 = 0x333333;
 const LIT: u32 = 0x4a90e2;
+const TRACE: u32 = 0x7ed321;
 
 /// What the window is playing, which decides what it shows.
 pub enum Panel {
@@ -49,7 +58,9 @@ pub enum Panel {
 /// window is closed or Escape is pressed.
 pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow::Result<()> {
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
-    let _stream = start_audio(make, from_main)?;
+    let (to_scope, mut from_audio) = rtrb::RingBuffer::new(SCOPE_QUEUE);
+    let (_stream, sample_rate) = start_audio(make, from_main, to_scope)?;
+    let mut scope = Scope::new(sample_rate);
 
     let mut window = Window::new("synth", WIDTH, HEIGHT, WindowOptions::default())?;
     window.set_target_fps(60);
@@ -88,6 +99,8 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
             }
         }
         draw_keyboard(&mut pixels, &down);
+        scope.drain(&mut from_audio);
+        draw_scope(&mut pixels, scope.sweep());
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
     Ok(())
@@ -252,7 +265,7 @@ fn draw_keyboard(pixels: &mut [u32], down: &[Key]) {
     // Each black key sits on the boundary after this many white keys.
     let blacks = [(Key::W, 1), (Key::E, 2), (Key::T, 4), (Key::Y, 5), (Key::U, 6)];
     let key_w = WIDTH / whites.len();
-    let (top, bottom) = (BUTTONS_H + 8, HEIGHT - 10);
+    let (top, bottom) = (BUTTONS_H + 8, PIANO_BOTTOM);
     let black_bottom = top + (bottom - top) * 3 / 5;
     for (i, k) in whites.iter().enumerate() {
         let color = if down.contains(k) { LIT } else { WHITE };
@@ -262,6 +275,28 @@ fn draw_keyboard(pixels: &mut [u32], down: &[Key]) {
         let mid = after * key_w;
         let color = if down.contains(&k) { LIT } else { BLACK };
         fill(pixels, mid - key_w / 3, mid + key_w / 3, top, black_bottom, color);
+    }
+}
+
+/// The oscilloscope: one sweep of samples across the window's full width,
+/// +1 at the top of the panel and −1 at the bottom, with a line at zero.
+fn draw_scope(pixels: &mut [u32], sweep: &[f32]) {
+    let (top, bottom) = (PIANO_BOTTOM + 10, HEIGHT - 10);
+    fill(pixels, 4, WIDTH - 4, top, bottom, PANEL);
+    let (mid, amp) = ((top + bottom) as f32 / 2.0, (bottom - top) as f32 / 2.0 - 2.0);
+    fill(pixels, 4, WIDTH - 4, mid as usize, mid as usize + 1, BLACK);
+    // Same trace as the waveform buttons: one sample per column (stretched
+    // or squeezed to fit), each joined to the last with a vertical run.
+    let mut prev: Option<usize> = None;
+    for x in 4..WIDTH - 4 {
+        let Some(&s) = sweep.get((x - 4) * sweep.len() / (WIDTH - 8)) else { break };
+        let y = (mid - s.clamp(-1.0, 1.0) * amp).round() as usize;
+        let (a, b) = match prev {
+            Some(p) => (p.min(y), p.max(y)),
+            None => (y, y),
+        };
+        fill(pixels, x, x + 1, a, b + 1, TRACE);
+        prev = Some(y);
     }
 }
 
