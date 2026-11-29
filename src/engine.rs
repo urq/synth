@@ -71,6 +71,25 @@ impl Signal for Voice {
 // five complete sets of voice circuitry and a small computer doing exactly
 // this allocation. Ours has 8.
 //
+// # Mono mode: the Minimoog way
+//
+// The Minimoog plays one note at a time, and that limitation became a style:
+//
+// - **Last-note priority.** The newest key always wins. Hold C, press E: you
+//   hear E. Let go of E while still holding C and the pitch falls back to C,
+//   so you can trill by tapping one key while holding another.
+// - **Legato.** Pressing a new key while another is still held doesn't
+//   restart the envelopes; only the pitch changes. Notes join into one
+//   continuous phrase, like a singer slurring between notes. Lift every key
+//   and play again, and the envelopes start fresh: detached notes get their
+//   attack.
+// - **Glide.** While legato, the pitch slides to the new note rather than
+//   jumping (see `glide.rs`). A fresh note after silence starts right on its
+//   pitch, rather than sliding in from wherever the last phrase ended.
+//
+// The engine keeps a list of held keys, newest last, and voice 0 plays
+// whichever is on top.
+//
 // # Mixing and the output
 //
 // Each voice is scaled by `VOICE_GAIN` so a few notes together don't pile up
@@ -78,6 +97,7 @@ impl Signal for Voice {
 // soft clipper rounds off whatever still pokes past ±1.
 
 use crate::event::{key_to_freq, NoteEvent};
+use crate::glide::Glide;
 use crate::output::soft_clip;
 use crate::patch::{Patch, VoiceMode};
 
@@ -92,10 +112,7 @@ const VOICE_GAIN: f32 = 0.4;
 /// memory, so this is done before handing them to the audio thread.
 pub struct PreparedPatch {
     voices: Vec<Voice>,
-    // Read by mono mode in the next step.
-    #[allow(dead_code)]
     mode: VoiceMode,
-    #[allow(dead_code)]
     glide_s: f32,
     master_gain: f32,
 }
@@ -129,16 +146,71 @@ pub struct Engine {
     slots: Vec<Slot>,
     /// Counts note-ons, to tell which voice is oldest.
     clock: u64,
+    /// Mono mode: every held key, newest last. Allocated once with room for
+    /// all 128 MIDI keys, so pushing never allocates on the audio thread.
+    held: Vec<u8>,
+    /// Mono mode: the pitch voice 0 is sliding toward, and the slide.
+    target_hz: f32,
+    glide: Glide,
 }
 
 impl Engine {
     pub fn new(patch: PreparedPatch, sample_rate: f32) -> Self {
         let slot = Slot { key: None, started: 0, ctx: Ctx::new(sample_rate) };
         let slots = vec![slot; patch.voices.len()];
-        Self { patch, slots, clock: 0 }
+        let glide = Glide::new(patch.glide_s);
+        Self { patch, slots, clock: 0, held: Vec::with_capacity(128), target_hz: 440.0, glide }
     }
 
     pub fn handle(&mut self, ev: NoteEvent) {
+        match self.patch.mode {
+            VoiceMode::Poly => self.handle_poly(ev),
+            VoiceMode::Mono => self.handle_mono(ev),
+        }
+    }
+
+    fn handle_mono(&mut self, ev: NoteEvent) {
+        let slot = &mut self.slots[0];
+        match ev {
+            NoteEvent::On { key, velocity } => {
+                self.held.retain(|&k| k != key);
+                self.held.push(key);
+                if slot.key.is_none() {
+                    // A fresh note: envelopes start, pitch starts right there.
+                    slot.ctx.velocity = velocity;
+                    slot.ctx.gate = true;
+                    slot.ctx.trigger = true;
+                    self.glide.jump_to(key_to_freq(key));
+                }
+                // Otherwise legato: only the pitch target moves.
+                slot.key = Some(key);
+                self.target_hz = key_to_freq(key);
+            }
+            NoteEvent::Off { key } => {
+                self.held.retain(|&k| k != key);
+                if slot.key == Some(key) {
+                    match self.held.last() {
+                        // Fall back to the newest key still held, legato.
+                        Some(&prev) => {
+                            slot.key = Some(prev);
+                            self.target_hz = key_to_freq(prev);
+                        }
+                        None => {
+                            slot.key = None;
+                            slot.ctx.gate = false;
+                        }
+                    }
+                }
+            }
+            NoteEvent::AllOff => {
+                self.held.clear();
+                slot.key = None;
+                slot.ctx.gate = false;
+            }
+        }
+    }
+
+    fn handle_poly(&mut self, ev: NoteEvent) {
         match ev {
             NoteEvent::On { key, velocity } => {
                 let i = self.pick_voice();
@@ -181,6 +253,10 @@ impl Engine {
 
     /// Mix every sounding voice into one output sample.
     pub fn next_sample(&mut self) -> f32 {
+        if self.patch.mode == VoiceMode::Mono {
+            let rate = self.sample_rate();
+            self.slots[0].ctx.freq = self.glide.next(self.target_hz, rate);
+        }
         let mut sum = 0.0;
         for (voice, slot) in self.patch.voices.iter_mut().zip(&mut self.slots) {
             // Idle voices with no note are silent; skip them to save work.
@@ -216,12 +292,38 @@ impl Engine {
     /// Switch to a new patch, returning the old one (so it can be dropped
     /// somewhere other than the audio thread). Held notes restart on the new
     /// voices; notes that were only ringing out are cut.
+    ///
+    /// Nothing here allocates: the held keys are copied into fixed-size
+    /// arrays first, so this is safe to call on the audio thread.
     pub fn swap_patch(&mut self, patch: PreparedPatch) -> PreparedPatch {
+        // Remember what's held, in a form that doesn't allocate.
+        let velocity = self.slots.iter().find_map(|s| s.key.map(|_| s.ctx.velocity)).unwrap_or(1.0);
+        let mut keys = [0u8; 128];
+        let held_keys: &[u8] = match self.patch.mode {
+            VoiceMode::Mono => {
+                keys[..self.held.len()].copy_from_slice(&self.held);
+                &keys[..self.held.len()]
+            }
+            VoiceMode::Poly => {
+                let mut n = 0;
+                for s in &self.slots {
+                    if let Some(k) = s.key {
+                        keys[n] = k;
+                        n += 1;
+                    }
+                }
+                &keys[..n]
+            }
+        };
+
         let old = std::mem::replace(&mut self.patch, patch);
         let rate = self.sample_rate();
-        let held: Vec<(u8, f32)> = self.slots.iter().filter_map(|s| s.key.map(|k| (k, s.ctx.velocity))).collect();
-        self.slots = vec![Slot { key: None, started: 0, ctx: Ctx::new(rate) }; self.patch.voices.len()];
-        for (key, velocity) in held {
+        for s in &mut self.slots {
+            *s = Slot { key: None, started: 0, ctx: Ctx::new(rate) };
+        }
+        self.held.clear();
+        self.glide = Glide::new(self.patch.glide_s);
+        for &key in held_keys {
             self.handle(NoteEvent::On { key, velocity });
         }
         old
@@ -232,6 +334,7 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::event::NoteEvent::{Off, On};
+    use crate::env::Stage;
     use crate::patch::{EnvParams, OscParams, Patch, WaveKind};
 
     const RATE: f32 = 48_000.0;
@@ -342,5 +445,116 @@ mod tests {
         }
         e.handle(NoteEvent::AllOff);
         assert!(e.held_keys().is_empty());
+    }
+
+    // ── Mono mode ───────────────────────────────────────────────────────
+
+    fn mono_patch(glide_s: f32) -> Patch {
+        Patch { voice_mode: VoiceMode::Mono, glide_s, ..sine_patch() }
+    }
+
+    fn freq(e: &Engine) -> f32 {
+        e.slots[0].ctx.freq
+    }
+
+    #[test]
+    fn mono_uses_one_voice() {
+        let mut e = engine(&mono_patch(0.0));
+        for k in [60, 64, 67] {
+            e.handle(on(k));
+        }
+        run(&mut e, 0.05);
+        assert_eq!(e.active_voices(), 1);
+    }
+
+    #[test]
+    fn legato_does_not_retrigger() {
+        let mut e = engine(&mono_patch(0.0));
+        e.handle(on(60));
+        run(&mut e, 0.1); // well past the attack
+        e.handle(on(64));
+        for _ in 0..(0.1 * RATE) as usize {
+            e.next_sample();
+            assert_ne!(e.patch.voices[0].amp_env.stage(), Stage::Attack, "envelope restarted");
+        }
+        assert!((freq(&e) - key_to_freq(64)).abs() < 0.01);
+    }
+
+    #[test]
+    fn last_note_priority_returns() {
+        let mut e = engine(&mono_patch(0.0));
+        e.handle(on(60));
+        e.handle(on(64));
+        run(&mut e, 0.05);
+        e.handle(Off { key: 64 });
+        run(&mut e, 0.05);
+        assert!((freq(&e) - key_to_freq(60)).abs() < 0.01, "back to the still-held C");
+        assert!(e.slots[0].ctx.gate, "gate stays high");
+        assert_ne!(e.patch.voices[0].amp_env.stage(), Stage::Release);
+    }
+
+    #[test]
+    fn releasing_an_older_key_changes_nothing() {
+        let mut e = engine(&mono_patch(0.0));
+        e.handle(on(60));
+        e.handle(on(64));
+        e.handle(Off { key: 60 });
+        run(&mut e, 0.05);
+        assert!((freq(&e) - key_to_freq(64)).abs() < 0.01);
+        assert!(e.slots[0].ctx.gate);
+    }
+
+    #[test]
+    fn release_last_key_gates_off() {
+        let mut e = engine(&mono_patch(0.0));
+        e.handle(on(60));
+        e.handle(on(64));
+        e.handle(Off { key: 64 });
+        e.handle(Off { key: 60 });
+        assert!(!e.slots[0].ctx.gate);
+        run(&mut e, 0.2);
+        assert!(e.is_silent());
+    }
+
+    #[test]
+    fn mono_glides_between_held_notes() {
+        let mut e = engine(&mono_patch(0.1));
+        e.handle(on(57)); // A3, 220 Hz
+        run(&mut e, 0.1);
+        e.handle(on(69)); // A4, 440 Hz, legato
+        run(&mut e, 0.01);
+        let mid = freq(&e);
+        assert!(mid > 230.0 && mid < 430.0, "still sliding after 10 ms: {mid}");
+        run(&mut e, 0.2);
+        assert!((freq(&e) - 440.0).abs() < 0.5, "arrived: {}", freq(&e));
+    }
+
+    #[test]
+    fn fresh_note_after_silence_does_not_glide() {
+        let mut e = engine(&mono_patch(0.5));
+        e.handle(on(57));
+        run(&mut e, 0.1);
+        e.handle(Off { key: 57 });
+        run(&mut e, 0.2);
+        e.handle(on(69));
+        run(&mut e, 0.001);
+        assert!((freq(&e) - 440.0).abs() < 0.5, "jumped straight there: {}", freq(&e));
+    }
+
+    #[test]
+    fn swap_patch_keeps_held_notes() {
+        for mode in [VoiceMode::Poly, VoiceMode::Mono] {
+            let p = Patch { voice_mode: mode, ..sine_patch() };
+            let mut e = engine(&p);
+            e.handle(on(60));
+            e.handle(on(64));
+            run(&mut e, 0.05);
+            let old = e.swap_patch(PreparedPatch::new(&p));
+            drop(old);
+            run(&mut e, 0.05);
+            let expect: Vec<u8> = if mode == VoiceMode::Poly { vec![60, 64] } else { vec![64] };
+            assert_eq!(e.held_keys(), expect, "{mode:?}");
+            assert!(!e.is_silent());
+        }
     }
 }
