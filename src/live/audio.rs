@@ -16,6 +16,7 @@ use anyhow::Context;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 
+use crate::engine::Engine;
 use crate::event::NoteEvent;
 
 /// Frames per batch we ask the sound card for: ~5.3 ms at 48 kHz.
@@ -25,6 +26,19 @@ const BUFFER_FRAMES: u32 = 256;
 pub trait AudioSource: Send + 'static {
     fn handle(&mut self, ev: NoteEvent);
     fn next_sample(&mut self) -> f32;
+}
+
+/// The full engine plays live as-is. Its voices were all built (allocated)
+/// in `PreparedPatch::new` before the stream started, and handling a note
+/// only flips fields on an existing voice, so nothing here allocates.
+impl AudioSource for Engine {
+    fn handle(&mut self, ev: NoteEvent) {
+        Engine::handle(self, ev);
+    }
+
+    fn next_sample(&mut self) -> f32 {
+        Engine::next_sample(self)
+    }
 }
 
 /// Open the default output device and start pulling samples from a source.
@@ -70,4 +84,27 @@ pub fn start_audio<A: AudioSource>(
     )?;
     stream.play()?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::PreparedPatch;
+    use crate::patch::Patch;
+
+    #[test]
+    fn engine_as_audio_source_plays_chord() {
+        // Drive the engine only through the trait, as the audio thread does.
+        fn play(source: &mut impl AudioSource) -> Vec<f32> {
+            for key in [60, 64, 67] {
+                source.handle(NoteEvent::On { key, velocity: 1.0 });
+            }
+            (0..48_000).map(|_| source.next_sample()).collect()
+        }
+        let mut engine = Engine::new(PreparedPatch::new(&Patch::default()), 48_000.0);
+        let out = play(&mut engine);
+        assert_eq!(engine.active_voices(), 3);
+        assert!(out.iter().any(|x| x.abs() > 0.01), "chord is silent");
+        assert!(out.iter().all(|x| x.abs() <= 1.0), "chord exceeds ±1");
+    }
 }

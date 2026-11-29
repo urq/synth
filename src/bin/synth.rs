@@ -6,15 +6,16 @@ use std::sync::Arc;
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 
-use synth::engine::{Engine, PreparedPatch};
+use synth::engine::{Engine, PreparedPatch, MAX_VOICES};
 use synth::event::{key_from_name, NoteEvent};
 use synth::midi::load_midi;
 use synth::live::{
     self,
     player::SimplePlayer,
     voice::{playground_voice, Controls},
+    Panel,
 };
-use synth::patch::Patch;
+use synth::patch::{Patch, VoiceMode};
 use synth::plot::{plot_spectrum, plot_waveform};
 use synth::render::{render_events, write_wav, TimedEvent};
 
@@ -62,12 +63,20 @@ fn main() -> anyhow::Result<()> {
         Command::Play { patch: None } => {
             let controls = Arc::new(Controls::default());
             let for_voice = controls.clone();
-            live::run(move |rate| SimplePlayer::new(playground_voice(for_voice), rate), controls)
+            live::run(move |rate| SimplePlayer::new(playground_voice(for_voice), rate), Panel::Playground(controls))
         }
         Command::Play { patch: Some(path) } => {
             let patch = load_patch(&path)?;
-            println!("Playing {} (one note at a time until the engine step).", path.display());
-            live::run(move |rate| SimplePlayer::new(Box::new(patch.build_voice()), rate), Arc::new(Controls::default()))
+            let mode = match patch.voice_mode {
+                VoiceMode::Poly => format!("poly, up to {MAX_VOICES} notes at once"),
+                VoiceMode::Mono => "mono: one note, legato with glide".into(),
+            };
+            println!("Playing {} ({mode}).", path.display());
+            // `make` runs before the stream starts, so building every voice
+            // (allocating) here stays off the audio thread.
+            let name =
+                path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            live::run(move |rate| Engine::new(PreparedPatch::new(&patch), rate), Panel::Patch(name))
         }
         Command::Render { patch, notes, midi, dur, out, plot } => {
             let patch = load_patch(&patch)?;

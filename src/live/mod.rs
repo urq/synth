@@ -35,10 +35,19 @@ const WHITE: u32 = 0xeeeeee;
 const BLACK: u32 = 0x333333;
 const LIT: u32 = 0x4a90e2;
 
+/// What the window is playing, which decides what it shows.
+pub enum Panel {
+    /// The playground voice: the window writes `Controls` (waveform buttons,
+    /// 1–5, B, arrows, ...) and the voice reads them.
+    Playground(Arc<Controls>),
+    /// A patch file, named here. Its sound is fixed by the file, so the window
+    /// shows only the piano.
+    Patch(String),
+}
+
 /// Open the window and play `make`'s source from the keyboard until the
-/// window is closed or Escape is pressed. The window writes `controls` (waveform
-/// buttons, 1–5, B); the voice reads them.
-pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>) -> anyhow::Result<()> {
+/// window is closed or Escape is pressed.
+pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow::Result<()> {
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
     let _stream = start_audio(make, from_main)?;
 
@@ -49,63 +58,14 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
     let mut mouse_was_down = false;
     let mut toggles_down: Vec<Key> = Vec::new();
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
-    println!("Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off. V: detuned 2nd oscillator. N: noise.");
-    println!("Envelope: P cycles organ → pluck → piano-ish → brass → pad.");
-    println!("Filter: hold ↑ / ↓ to sweep the cutoff, ← / → for resonance.");
-    println!("LFO: L cycles off → vibrato → tremolo → filter. O cycles its shape. , / . slower / faster.");
+    if let Panel::Playground(_) = panel {
+        print_playground_help();
+    }
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let down = window.get_keys();
-
-        // Waveform: number keys, or a fresh left click on a button.
-        let number = [Key::Key1, Key::Key2, Key::Key3, Key::Key4, Key::Key5].iter().position(|k| down.contains(k));
-        let mouse_down = window.get_mouse_down(MouseButton::Left);
-        let clicked = match window.get_mouse_pos(MouseMode::Discard) {
-            Some((x, y)) if mouse_down && !mouse_was_down => button_at(x, y),
-            _ => None,
-        };
-        mouse_was_down = mouse_down;
-        if let Some(i) = number.or(clicked) {
-            controls.wave.store(i, Ordering::Relaxed);
-        }
-        // On/off switches flip on the press, not while held.
-        for (key, flag) in [(Key::B, &controls.band_limited), (Key::V, &controls.detune), (Key::N, &controls.noise)] {
-            if down.contains(&key) && !toggles_down.contains(&key) {
-                flag.fetch_xor(true, Ordering::Relaxed);
-            }
-        }
-        // Cycling selectors advance one step per press.
-        for (key, index, len) in [
-            (Key::P, &controls.envelope, ENVELOPES.len()),
-            (Key::L, &controls.lfo_target, LFO_TARGETS.len()),
-            (Key::O, &controls.lfo_shape, LFO_SHAPES.len()),
-        ] {
-            if down.contains(&key) && !toggles_down.contains(&key) {
-                index.store((index.load(Ordering::Relaxed) + 1) % len, Ordering::Relaxed);
-            }
-        }
-        toggles_down = down.clone();
-
-        // Holding an arrow sweeps the cutoff: 4% per frame is about three
-        // and a half octaves per second.
-        if down.contains(&Key::Up) {
-            controls.set_cutoff(controls.cutoff() * 1.04);
-        }
-        if down.contains(&Key::Down) {
-            controls.set_cutoff(controls.cutoff() / 1.04);
-        }
-        // Resonance: about a second to go from none to full.
-        if down.contains(&Key::Right) {
-            controls.set_resonance(controls.resonance() + 0.015);
-        }
-        if down.contains(&Key::Left) {
-            controls.set_resonance(controls.resonance() - 0.015);
-        }
-        if down.contains(&Key::Period) {
-            controls.set_lfo_rate(controls.lfo_rate.get() * 1.03);
-        }
-        if down.contains(&Key::Comma) {
-            controls.set_lfo_rate(controls.lfo_rate.get() / 1.03);
+        if let Panel::Playground(controls) = &panel {
+            read_controls(&window, controls, &down, &mut mouse_was_down, &mut toggles_down);
         }
 
         // A window that isn't focused never sees key-ups: release everything
@@ -117,13 +77,89 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, controls: Arc<Controls>)
             let _ = to_audio.push(ev);
         }
 
-        window.set_title(&title(&keys, &controls));
         pixels.fill(BG);
-        draw_buttons(&mut pixels, controls.wave.load(Ordering::Relaxed));
+        match &panel {
+            Panel::Playground(controls) => {
+                window.set_title(&title(&keys, controls));
+                draw_buttons(&mut pixels, controls.wave.load(Ordering::Relaxed));
+            }
+            Panel::Patch(name) => {
+                window.set_title(&format!("synth — {name} · octave {} (A = C{})", keys.octave(), keys.octave()))
+            }
+        }
         draw_keyboard(&mut pixels, &down);
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
     Ok(())
+}
+
+fn print_playground_help() {
+    println!(
+        "Waveform: click a button, or press 1–5 (sine, triangle, square, thin pulse, saw). B: band-limited on/off. V: detuned 2nd oscillator. N: noise."
+    );
+    println!("Envelope: P cycles organ → pluck → piano-ish → brass → pad.");
+    println!("Filter: hold ↑ / ↓ to sweep the cutoff, ← / → for resonance.");
+    println!("LFO: L cycles off → vibrato → tremolo → filter. O cycles its shape. , / . slower / faster.");
+}
+
+/// Turn this frame's mouse and keys into playground settings.
+fn read_controls(
+    window: &Window,
+    controls: &Controls,
+    down: &[Key],
+    mouse_was_down: &mut bool,
+    toggles_down: &mut Vec<Key>,
+) {
+    // Waveform: number keys, or a fresh left click on a button.
+    let number = [Key::Key1, Key::Key2, Key::Key3, Key::Key4, Key::Key5].iter().position(|k| down.contains(k));
+    let mouse_down = window.get_mouse_down(MouseButton::Left);
+    let clicked = match window.get_mouse_pos(MouseMode::Discard) {
+        Some((x, y)) if mouse_down && !*mouse_was_down => button_at(x, y),
+        _ => None,
+    };
+    *mouse_was_down = mouse_down;
+    if let Some(i) = number.or(clicked) {
+        controls.wave.store(i, Ordering::Relaxed);
+    }
+    // On/off switches flip on the press, not while held.
+    for (key, flag) in [(Key::B, &controls.band_limited), (Key::V, &controls.detune), (Key::N, &controls.noise)] {
+        if down.contains(&key) && !toggles_down.contains(&key) {
+            flag.fetch_xor(true, Ordering::Relaxed);
+        }
+    }
+    // Cycling selectors advance one step per press.
+    for (key, index, len) in [
+        (Key::P, &controls.envelope, ENVELOPES.len()),
+        (Key::L, &controls.lfo_target, LFO_TARGETS.len()),
+        (Key::O, &controls.lfo_shape, LFO_SHAPES.len()),
+    ] {
+        if down.contains(&key) && !toggles_down.contains(&key) {
+            index.store((index.load(Ordering::Relaxed) + 1) % len, Ordering::Relaxed);
+        }
+    }
+    *toggles_down = down.to_vec();
+
+    // Holding an arrow sweeps the cutoff: 4% per frame is about three
+    // and a half octaves per second.
+    if down.contains(&Key::Up) {
+        controls.set_cutoff(controls.cutoff() * 1.04);
+    }
+    if down.contains(&Key::Down) {
+        controls.set_cutoff(controls.cutoff() / 1.04);
+    }
+    // Resonance: about a second to go from none to full.
+    if down.contains(&Key::Right) {
+        controls.set_resonance(controls.resonance() + 0.015);
+    }
+    if down.contains(&Key::Left) {
+        controls.set_resonance(controls.resonance() - 0.015);
+    }
+    if down.contains(&Key::Period) {
+        controls.set_lfo_rate(controls.lfo_rate.get() * 1.03);
+    }
+    if down.contains(&Key::Comma) {
+        controls.set_lfo_rate(controls.lfo_rate.get() / 1.03);
+    }
 }
 
 /// The window title doubles as a status line, since minifb can't draw text.
@@ -134,7 +170,12 @@ fn title(keys: &KeyTracker, controls: &Controls) -> String {
     parts.push(if cutoff >= CUTOFF_RANGE.1 { "filter open".into() } else { format!("cutoff {cutoff:.0} Hz") });
     parts.push(format!("res {:.2}", controls.resonance()));
     if controls.lfo_target() != LfoTarget::Off {
-        parts.push(format!("LFO {:?} {:?} {:.1} Hz", controls.lfo_target(), controls.lfo_shape(), controls.lfo_rate.get()));
+        parts.push(format!(
+            "LFO {:?} {:?} {:.1} Hz",
+            controls.lfo_target(),
+            controls.lfo_shape(),
+            controls.lfo_rate.get()
+        ));
     }
     parts.push(format!("env: {}", ENVELOPES[controls.envelope.load(Ordering::Relaxed) % ENVELOPES.len()].0));
     parts.push(if on(&controls.band_limited) { "band-limited" } else { "NAIVE (aliasing)" }.into());
@@ -155,7 +196,11 @@ fn title(keys: &KeyTracker, controls: &Controls) -> String {
 /// We assume focus there; a note stuck by switching apps mid-press is cleared
 /// by tapping its key again or pressing Space.
 fn has_focus(window: &Window) -> bool {
-    if cfg!(target_os = "macos") { true } else { window.is_active() }
+    if cfg!(target_os = "macos") {
+        true
+    } else {
+        window.is_active()
+    }
 }
 
 /// Which waveform button, if any, is at window position (x, y).
@@ -191,7 +236,10 @@ fn draw_buttons(pixels: &mut [u32], selected: usize) {
         for x in gx0..gx1 {
             let phase = 2.0 * (x - gx0) as f32 / (gx1 - gx0) as f32;
             let y = (mid - wave.naive(phase.fract()) * amp).round() as usize;
-            let (a, b) = match prev { Some(p) => (p.min(y), p.max(y)), None => (y, y) };
+            let (a, b) = match prev {
+                Some(p) => (p.min(y), p.max(y)),
+                None => (y, y),
+            };
             fill(pixels, x, x + 2, a, b + 2, ink);
             prev = Some(y);
         }
@@ -231,4 +279,3 @@ mod tests {
         assert_eq!(button_at(-1.0, 20.0), None);
     }
 }
-
