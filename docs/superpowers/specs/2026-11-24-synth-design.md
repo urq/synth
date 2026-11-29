@@ -147,6 +147,8 @@ Agreed 2026-11-27, to pick from once v1 is done. Each is "just another signal", 
 4. **FM synthesis:** DX7-style electric pianos, bells, basses, modern growls.
 5. **Glitch effects** (added for the Glitch Mob-style sound): buffer repeat / stutter at tempo divisions, tape stop, reverse, tempo-synced gate.
 
+6. **Live MIDI keyboard input** (added 2026-11-29; the user's keyboard is 5-pin DIN, so it waits on a USB-MIDI interface): `midir` for CoreMIDI, `midly::live` to parse, a second SPSC ring buffer straight from the MIDI thread to the audio thread for low latency, with the computer keyboard still working. Then sustain pedal (CC 64), pitch bend, mod wheel (CC 1).
+
 Also noted: drums (synthesized via pitch envelopes and filtered noise) and sampling sit around the synth and come after the above.
 
 ## Left to the builder
