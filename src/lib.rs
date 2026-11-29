@@ -9,6 +9,7 @@ pub mod filter;
 pub mod glide;
 pub mod lfo;
 pub mod live;
+pub mod midi;
 pub mod noise;
 pub mod osc;
 pub mod output;

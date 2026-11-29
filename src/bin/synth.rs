@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 
 use synth::engine::{Engine, PreparedPatch};
 use synth::event::{key_from_name, NoteEvent};
+use synth::midi::load_midi;
 use synth::live::{
     self,
     player::SimplePlayer,
@@ -34,13 +35,16 @@ enum Command {
         /// A patch file (TOML), e.g. patches/bass.toml.
         patch: Option<PathBuf>,
     },
-    /// Render a note or chord from a patch to a WAV file.
+    /// Render a note, a chord, or a MIDI file through a patch to a WAV file.
     Render {
         /// A patch file (TOML), e.g. patches/bass.toml.
         patch: PathBuf,
         /// The note(s) to play, e.g. "C3", or "C3 E3 G3" for a chord.
+        #[arg(long, required_unless_present = "midi", conflicts_with = "midi")]
+        notes: Option<String>,
+        /// Play a Standard MIDI File (.mid) instead of --notes.
         #[arg(long)]
-        notes: String,
+        midi: Option<PathBuf>,
         /// How long to hold the note, in seconds (the release rings on after).
         #[arg(long, default_value_t = 1.0)]
         dur: f32,
@@ -65,7 +69,20 @@ fn main() -> anyhow::Result<()> {
             println!("Playing {} (one note at a time until the engine step).", path.display());
             live::run(move |rate| SimplePlayer::new(Box::new(patch.build_voice()), rate), Arc::new(Controls::default()))
         }
-        Command::Render { patch, notes, dur, out, plot } => render(&patch, &notes, dur, &out, plot),
+        Command::Render { patch, notes, midi, dur, out, plot } => {
+            let patch = load_patch(&patch)?;
+            let (events, what) = match (notes, midi) {
+                (Some(notes), _) => (chord_events(&notes, dur)?, notes),
+                (None, Some(path)) => {
+                    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                    let events = load_midi(&bytes).with_context(|| format!("in {}", path.display()))?;
+                    let what = format!("{}, {} notes", path.display(), events.iter().filter(|e| matches!(e.event, NoteEvent::On { .. })).count());
+                    (events, what)
+                }
+                (None, None) => unreachable!("clap requires --notes or --midi"),
+            };
+            render(&patch, &events, &what, &out, plot)
+        }
     }
 }
 
@@ -75,8 +92,8 @@ fn load_patch(path: &Path) -> anyhow::Result<Patch> {
     Ok(patch.clamped())
 }
 
-fn render(patch_path: &Path, notes: &str, hold: f32, out: &Path, plot: bool) -> anyhow::Result<()> {
-    let patch = load_patch(patch_path)?;
+/// Events for a chord: every note starts at 0 and is released at `hold`.
+fn chord_events(notes: &str, hold: f32) -> anyhow::Result<Vec<TimedEvent>> {
     let keys: Vec<u8> = notes
         .split_whitespace()
         .map(|name| key_from_name(name).with_context(|| format!("{name:?} isn't a note name like C3, F#2 or Eb4")))
@@ -84,17 +101,21 @@ fn render(patch_path: &Path, notes: &str, hold: f32, out: &Path, plot: bool) -> 
     if keys.is_empty() {
         bail!("give at least one note, e.g. --notes \"C3\" or --notes \"C3 E3 G3\"");
     }
-
-    // Every note starts together and is released together: a chord.
     let mut events: Vec<TimedEvent> =
         keys.iter().map(|&key| TimedEvent { time_s: 0.0, event: NoteEvent::On { key, velocity: 1.0 } }).collect();
     events.extend(keys.iter().map(|&key| TimedEvent { time_s: hold, event: NoteEvent::Off { key } }));
+    Ok(events)
+}
 
-    let mut engine = Engine::new(PreparedPatch::new(&patch), RENDER_RATE as f32);
-    let samples = render_events(&mut engine, &events, patch.amp_env.release_s + 1.0);
+/// How long to keep rendering after the last event for releases to ring out.
+const TAIL_CAP_S: f32 = 10.0;
+
+fn render(patch: &Patch, events: &[TimedEvent], what: &str, out: &Path, plot: bool) -> anyhow::Result<()> {
+    let mut engine = Engine::new(PreparedPatch::new(patch), RENDER_RATE as f32);
+    let samples = render_events(&mut engine, events, TAIL_CAP_S);
 
     write_wav(out, &samples, RENDER_RATE)?;
-    println!("wrote {} ({notes}, {:.2} s)", out.display(), samples.len() as f32 / RENDER_RATE as f32);
+    println!("wrote {} ({what}, {:.2} s)", out.display(), samples.len() as f32 / RENDER_RATE as f32);
     if plot {
         let stem = out.with_extension("");
         let wave = PathBuf::from(format!("{}_wave.png", stem.display()));

@@ -224,7 +224,9 @@ impl Engine {
                 slot.ctx.trigger = true;
             }
             NoteEvent::Off { key } => {
-                for slot in self.slots.iter_mut().filter(|s| s.key == Some(key)) {
+                // If the same key is somehow held twice (a MIDI file can do
+                // this), release only the newest, so each off ends one note.
+                if let Some(slot) = self.slots.iter_mut().filter(|s| s.key == Some(key)).max_by_key(|s| s.started) {
                     slot.key = None;
                     slot.ctx.gate = false;
                 }
@@ -556,5 +558,20 @@ mod tests {
             assert_eq!(e.held_keys(), expect, "{mode:?}");
             assert!(!e.is_silent());
         }
+    }
+
+    #[test]
+    fn overlapping_same_key_releases_one_at_a_time() {
+        // A MIDI file can start the same key twice before releasing it.
+        let mut e = engine(&Patch { amp_env: EnvParams { release_s: 5.0, ..sine_patch().amp_env }, ..sine_patch() });
+        e.handle(on(60));
+        run(&mut e, 0.01);
+        e.handle(on(60));
+        run(&mut e, 0.01);
+        assert_eq!(e.held_keys(), vec![60, 60], "two voices");
+        e.handle(Off { key: 60 });
+        assert_eq!(e.held_keys(), vec![60], "the first off releases only one (the newest)");
+        e.handle(Off { key: 60 });
+        assert!(e.held_keys().is_empty());
     }
 }
