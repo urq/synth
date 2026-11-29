@@ -8,24 +8,48 @@
 //! So the audio thread must never wait on anything. It can't take a lock the
 //! keyboard thread might be holding, can't allocate memory (the allocator can
 //! take locks), and can't touch files or the screen. The window and keyboard
-//! live on the main thread instead, and send note events over a
-//! **lock-free ring buffer** (`rtrb`): a fixed-size queue that one thread
-//! writes and the other reads without either ever blocking.
+//! live on the main thread instead, and send commands (notes, and new
+//! patches when a patch file changes) over a **lock-free ring buffer**
+//! (`rtrb`): a fixed-size queue that one thread writes and the other reads
+//! without either ever blocking.
+//!
+//! Freeing memory is as off-limits as allocating it, which matters when a
+//! new patch replaces an old one: the old patch's voices can't just be
+//! dropped here. They travel back to the main thread on a second queue, and
+//! are dropped there.
 
 use anyhow::Context;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, PreparedPatch};
 use crate::event::NoteEvent;
 
 /// Frames per batch we ask the sound card for: ~5.3 ms at 48 kHz.
 const BUFFER_FRAMES: u32 = 256;
 
+/// How long the output fades out before a patch swap, and back in after.
+/// Long enough that the swap can't click, short enough not to hear as a gap.
+const DUCK_S: f32 = 0.005;
+
+/// What the main thread can tell the audio thread.
+pub enum Command {
+    Note(NoteEvent),
+    /// Switch to this patch (already built, so no allocating on arrival).
+    Patch(PreparedPatch),
+}
+
 /// Anything that can play notes in real time.
 pub trait AudioSource: Send + 'static {
     fn handle(&mut self, ev: NoteEvent);
     fn next_sample(&mut self) -> f32;
+
+    /// Switch to a new patch, handing back whichever patch is no longer
+    /// needed so the caller can send it off to be dropped. Sources that
+    /// don't play patches hand back the new one, unused.
+    fn swap_patch(&mut self, patch: PreparedPatch) -> Option<PreparedPatch> {
+        Some(patch)
+    }
 }
 
 /// The full engine plays live as-is. Its voices were all built (allocated)
@@ -39,18 +63,102 @@ impl AudioSource for Engine {
     fn next_sample(&mut self) -> f32 {
         Engine::next_sample(self)
     }
+
+    fn swap_patch(&mut self, patch: PreparedPatch) -> Option<PreparedPatch> {
+        Some(Engine::swap_patch(self, patch))
+    }
+}
+
+/// Everything the audio callback owns, and the work it does per batch.
+///
+/// A patch swap restarts held notes on fresh voices, and cutting from the
+/// old voices' sound straight to new voices starting at silence would click.
+/// So a new patch waits in `pending` while the output **ducks**: the gain
+/// fades to zero over [`DUCK_S`], the swap happens in the silence, and the
+/// gain fades back up.
+struct Callback<A> {
+    source: A,
+    commands: rtrb::Consumer<Command>,
+    scope: rtrb::Producer<f32>,
+    retired: rtrb::Producer<PreparedPatch>,
+    pending: Option<PreparedPatch>,
+    /// Output level, 0..1: 1 except around a swap.
+    gain: f32,
+    /// How much `gain` moves per sample while fading.
+    duck_step: f32,
+}
+
+impl<A: AudioSource> Callback<A> {
+    fn new(
+        source: A,
+        commands: rtrb::Consumer<Command>,
+        scope: rtrb::Producer<f32>,
+        retired: rtrb::Producer<PreparedPatch>,
+        sample_rate: f32,
+    ) -> Self {
+        let duck_step = 1.0 / (DUCK_S * sample_rate);
+        Self { source, commands, scope, retired, pending: None, gain: 1.0, duck_step }
+    }
+
+    /// Send a patch we're done with to the main thread to be dropped.
+    fn retire(&mut self, patch: PreparedPatch) {
+        // The main thread empties this queue every frame and patches arrive
+        // at most every 100 ms, so it's never full in practice. If it were,
+        // the patch would be dropped here: a rare risk of a dropout, never
+        // a crash.
+        let _ = self.retired.push(patch);
+    }
+
+    /// Fill one batch from the sound card: `data` holds `channels`
+    /// interleaved samples per frame.
+    fn fill(&mut self, data: &mut [f32], channels: usize) {
+        while let Ok(command) = self.commands.pop() {
+            match command {
+                Command::Note(ev) => self.source.handle(ev),
+                // A newer patch replaces one still waiting for its swap.
+                Command::Patch(patch) => {
+                    if let Some(stale) = self.pending.replace(patch) {
+                        self.retire(stale);
+                    }
+                }
+            }
+        }
+        for frame in data.chunks_mut(channels) {
+            if self.pending.is_some() {
+                self.gain -= self.duck_step;
+                if self.gain <= 0.0 {
+                    self.gain = 0.0;
+                    let patch = self.pending.take().expect("checked above");
+                    if let Some(done) = self.source.swap_patch(patch) {
+                        self.retire(done);
+                    }
+                }
+            } else {
+                self.gain = (self.gain + self.duck_step).min(1.0);
+            }
+            let s = self.source.next_sample() * self.gain;
+            // Our synth is mono; copy each sample to every speaker channel.
+            frame.fill(s);
+            // If the window has fallen behind and the scope queue is
+            // full, drop the sample: a gap in the picture is harmless,
+            // waiting for the window would make a gap in the sound.
+            let _ = self.scope.push(s);
+        }
+    }
 }
 
 /// Open the default output device and start pulling samples from a source.
 ///
 /// `make` receives the device's sample rate and builds the source, so the
 /// source never has to guess the rate. Every output sample is also copied
-/// into `scope` for the window to draw. Returns the stream and its sample
-/// rate; audio stops when the stream is dropped.
+/// into `scope` for the window to draw, and replaced patches come back on
+/// `retired`. Returns the stream and its sample rate; audio stops when the
+/// stream is dropped.
 pub fn start_audio<A: AudioSource>(
     make: impl FnOnce(f32) -> A,
-    mut events: rtrb::Consumer<NoteEvent>,
-    mut scope: rtrb::Producer<f32>,
+    commands: rtrb::Consumer<Command>,
+    scope: rtrb::Producer<f32>,
+    retired: rtrb::Producer<PreparedPatch>,
 ) -> anyhow::Result<(cpal::Stream, f32)> {
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let supported = device.default_output_config()?;
@@ -69,24 +177,11 @@ pub fn start_audio<A: AudioSource>(
     let config = StreamConfig { buffer_size, ..supported.into() };
     let channels = config.channels as usize;
     let sample_rate = config.sample_rate as f32;
-    let mut source = make(sample_rate);
+    let mut callback = Callback::new(make(sample_rate), commands, scope, retired, sample_rate);
 
     let stream = device.build_output_stream(
         config,
-        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-            while let Ok(ev) = events.pop() {
-                source.handle(ev);
-            }
-            // Our synth is mono; copy each sample to every speaker channel.
-            for frame in data.chunks_mut(channels) {
-                let s = source.next_sample();
-                frame.fill(s);
-                // If the window has fallen behind and the scope queue is
-                // full, drop the sample: a gap in the picture is harmless,
-                // waiting for the window would make a gap in the sound.
-                let _ = scope.push(s);
-            }
-        },
+        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| callback.fill(data, channels),
         |err| eprintln!("audio stream error: {err}"),
         None,
     )?;
@@ -97,8 +192,36 @@ pub fn start_audio<A: AudioSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::PreparedPatch;
     use crate::patch::Patch;
+
+    #[test]
+    fn patch_swap_does_not_click() {
+        use crate::patch::{EnvParams, OscParams, WaveKind};
+        let sine = Patch {
+            oscs: vec![OscParams { wave: WaveKind::Sine, ..OscParams::default() }],
+            amp_env: EnvParams { attack_s: 0.002, decay_s: 0.0, sustain: 1.0, release_s: 0.05 },
+            ..Patch::default()
+        };
+        let (mut to_audio, commands) = rtrb::RingBuffer::new(8);
+        let (to_scope, _from_audio) = rtrb::RingBuffer::new(1 << 16);
+        let (to_main, mut retired) = rtrb::RingBuffer::new(4);
+        let engine = Engine::new(PreparedPatch::new(&sine), 48_000.0);
+        let mut callback = Callback::new(engine, commands, to_scope, to_main, 48_000.0);
+
+        // Hold a note, let it settle, then swap patches mid-note.
+        to_audio.push(Command::Note(NoteEvent::On { key: 69, velocity: 1.0 })).unwrap();
+        let mut out = vec![0.0f32; 9600];
+        callback.fill(&mut out[..4800], 1);
+        to_audio.push(Command::Patch(PreparedPatch::new(&sine))).unwrap();
+        callback.fill(&mut out[4800..], 1);
+
+        // A 440 Hz sine at this level moves at most ~0.025 per sample; an
+        // abrupt restart would jump by the whole amplitude.
+        let max_step = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(max_step < 0.05, "click: a jump of {max_step}");
+        assert!(out[9000..].iter().any(|x| x.abs() > 0.1), "the held note keeps sounding after the swap");
+        assert!(retired.pop().is_ok(), "the old patch goes back to the main thread to be dropped");
+    }
 
     #[test]
     fn engine_as_audio_source_plays_chord() {

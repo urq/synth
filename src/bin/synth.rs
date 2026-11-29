@@ -74,9 +74,7 @@ fn main() -> anyhow::Result<()> {
             println!("Playing {} ({mode}).", path.display());
             // `make` runs before the stream starts, so building every voice
             // (allocating) here stays off the audio thread.
-            let name =
-                path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-            live::run(move |rate| Engine::new(PreparedPatch::new(&patch), rate), Panel::Patch(name))
+            live::run(move |rate| Engine::new(PreparedPatch::new(&patch), rate), Panel::Patch(path))
         }
         Command::Render { patch, notes, midi, dur, out, plot } => {
             let patch = load_patch(&patch)?;

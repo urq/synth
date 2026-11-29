@@ -1,0 +1,82 @@
+//! # Hot-reloading a patch while you play
+//!
+//! Edit a patch file in any editor, save, and the next notes (and the ones
+//! you're holding) play the new sound: tweak, listen, tweak again, the way
+//! you'd turn a knob on a hardware synth.
+//!
+//! Noticing the save: a background thread checks the file's modification
+//! time 20 times a second. Operating systems can push change notifications
+//! instead, but checking a timestamp is simple and works the same
+//! everywhere. Editors often write a file in several steps (write a temp
+//! file, rename it over the original), so after a change the watcher waits
+//! until the timestamp has been still for 100 ms (**debouncing**), and
+//! only then reports one change.
+//!
+//! A typo shouldn't silence the synth, so a file that doesn't parse is
+//! reported and the old patch keeps playing.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, SystemTime};
+
+use anyhow::Context;
+
+use crate::patch::Patch;
+
+/// How often the watcher checks the file.
+const POLL: Duration = Duration::from_millis(50);
+/// How long the file must stay unchanged before a change is reported.
+const SETTLE: Duration = Duration::from_millis(100);
+
+/// Watch `path` from a background thread; one `()` arrives on the returned
+/// channel per settled change. The thread ends when the receiver is dropped.
+pub fn watch(path: &Path) -> anyhow::Result<Receiver<()>> {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut seen: SystemTime = modified(path).with_context(|| format!("can't watch {}", path.display()))?;
+    let path: PathBuf = path.to_owned();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(POLL);
+            // Mid-save the file can briefly vanish (renamed away); just look again.
+            let Some(now) = modified(&path) else { continue };
+            if now == seen {
+                continue;
+            }
+            // Changed: wait until it stops changing.
+            let mut latest = now;
+            loop {
+                std::thread::sleep(SETTLE);
+                match modified(&path) {
+                    Some(t) if t == latest => break,
+                    Some(t) => latest = t,
+                    None => {}
+                }
+            }
+            seen = latest;
+            if tx.send(()).is_err() {
+                return; // nobody is listening any more
+            }
+        }
+    });
+    Ok(rx)
+}
+
+/// Parse and tidy a patch file's text, or say what's wrong with it
+/// (including the line number, so you can find the typo).
+pub fn load_patch(text: &str) -> Result<Patch, String> {
+    Patch::from_toml(text).map(Patch::clamped).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bad_toml_keeps_old_patch() {
+        let err = load_patch("master_gain = 0.8\n[filter]\ncutoff_hz = = 500\n").unwrap_err();
+        assert!(err.contains("line 3"), "error should point at line 3: {err}");
+        let ok = load_patch("[filter]\ncutoff_hz = 500\n").unwrap();
+        assert_eq!(ok.filter.cutoff_hz, 500.0);
+    }
+}

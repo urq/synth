@@ -12,16 +12,19 @@
 pub mod audio;
 pub mod keys;
 pub mod player;
+pub mod reload;
 pub mod scope;
 pub mod spectrum;
 pub mod voice;
 
-use std::sync::atomic::Ordering;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
-use crate::live::audio::{start_audio, AudioSource};
+use crate::engine::PreparedPatch;
+use crate::live::audio::{start_audio, AudioSource, Command};
 use crate::live::keys::KeyTracker;
 use crate::live::scope::Scope;
 use crate::live::spectrum::{Spectrum, FFT_SIZE};
@@ -37,6 +40,8 @@ const PIANO_BOTTOM: usize = 220;
 const SCOPE_BOTTOM: usize = 360;
 /// Room for far more events than a person can produce between batches.
 const EVENT_QUEUE: usize = 1024;
+/// Replaced patches on their way back to be dropped; see [`audio`].
+const RETIRED_QUEUE: usize = 16;
 /// About 0.7 s of samples at 48 kHz: plenty of slack for the window, which
 /// empties it 60 times a second.
 const SCOPE_QUEUE: usize = 32_768;
@@ -55,9 +60,9 @@ pub enum Panel {
     /// The playground voice: the window writes `Controls` (waveform buttons,
     /// 1–5, B, arrows, ...) and the voice reads them.
     Playground(Arc<Controls>),
-    /// A patch file, named here. Its sound is fixed by the file, so the window
-    /// shows only the piano.
-    Patch(String),
+    /// A patch file. Its sound is set by the file, so the window shows only
+    /// the piano, and watches the file to reload it when it's saved.
+    Patch(PathBuf),
 }
 
 /// Open the window and play `make`'s source from the keyboard until the
@@ -65,7 +70,14 @@ pub enum Panel {
 pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow::Result<()> {
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
     let (to_scope, mut from_audio) = rtrb::RingBuffer::new(SCOPE_QUEUE);
-    let (_stream, sample_rate) = start_audio(make, from_main, to_scope)?;
+    let (to_main, mut retired) = rtrb::RingBuffer::new(RETIRED_QUEUE);
+    let (_stream, sample_rate) = start_audio(make, from_main, to_scope, to_main)?;
+    let changes = match &panel {
+        Panel::Patch(path) => Some(reload::watch(path)?),
+        Panel::Playground(_) => None,
+    };
+    // Whether the last save failed to parse, to flag it in the title.
+    let mut patch_error = false;
     let mut scope = Scope::new(sample_rate);
     let mut analyzer = Spectrum::new(SPECTRUM_W);
 
@@ -77,8 +89,9 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
     let mut toggles_down: Vec<Key> = Vec::new();
     println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
     println!("Spectrum: 20 Hz – 20 kHz left to right, grid lines at 100 Hz, 1 kHz, 10 kHz and every 20 dB.");
-    if let Panel::Playground(_) = panel {
-        print_playground_help();
+    match &panel {
+        Panel::Playground(_) => print_playground_help(),
+        Panel::Patch(path) => println!("Edit and save {} to hear the change.", path.display()),
     }
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
@@ -93,8 +106,29 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
         for ev in events {
             // Only fails if the queue is full, which would need >1000 key
             // changes inside one frame; dropping one is harmless.
-            let _ = to_audio.push(ev);
+            let _ = to_audio.push(Command::Note(ev));
         }
+
+        // The patch file was saved: parse it here, build its voices here
+        // (allocating, so not on the audio thread), and send them over.
+        if let (Panel::Patch(path), Some(changes)) = (&panel, &changes)
+            && changes.try_recv().is_ok()
+        {
+            let loaded = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| reload::load_patch(&t));
+            match loaded {
+                Ok(patch) => {
+                    let _ = to_audio.push(Command::Patch(PreparedPatch::new(&patch)));
+                    println!("reloaded {}", path.display());
+                    patch_error = false;
+                }
+                Err(e) => {
+                    eprintln!("{} not reloaded, still playing the last good version:\n{e}", path.display());
+                    patch_error = true;
+                }
+            }
+        }
+        // Old patches the audio thread is done with get dropped here.
+        while retired.pop().is_ok() {}
 
         pixels.fill(BG);
         match &panel {
@@ -102,8 +136,10 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
                 window.set_title(&title(&keys, controls));
                 draw_buttons(&mut pixels, controls.wave.load(Ordering::Relaxed));
             }
-            Panel::Patch(name) => {
-                window.set_title(&format!("synth — {name} · octave {} (A = C{})", keys.octave(), keys.octave()))
+            Panel::Patch(path) => {
+                let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
+                let flag = if patch_error { " · PATCH ERROR (see terminal)" } else { "" };
+                window.set_title(&format!("synth — {name} · octave {} (A = C{}){flag}", keys.octave(), keys.octave()));
             }
         }
         draw_keyboard(&mut pixels, &down);
@@ -222,11 +258,7 @@ fn title(keys: &KeyTracker, controls: &Controls) -> String {
 /// We assume focus there; a note stuck by switching apps mid-press is cleared
 /// by tapping its key again or pressing Space.
 fn has_focus(window: &Window) -> bool {
-    if cfg!(target_os = "macos") {
-        true
-    } else {
-        window.is_active()
-    }
+    if cfg!(target_os = "macos") { true } else { window.is_active() }
 }
 
 /// Which waveform button, if any, is at window position (x, y).
