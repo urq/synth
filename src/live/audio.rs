@@ -24,6 +24,7 @@ use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 
 use crate::engine::{Engine, PreparedPatch};
 use crate::event::NoteEvent;
+use crate::live::record::Tap;
 
 /// Frames per batch we ask the sound card for: ~5.3 ms at 48 kHz.
 const BUFFER_FRAMES: u32 = 256;
@@ -81,6 +82,7 @@ struct Callback<A> {
     commands: rtrb::Consumer<Command>,
     scope: rtrb::Producer<f32>,
     retired: rtrb::Producer<PreparedPatch>,
+    record: Tap,
     pending: Option<PreparedPatch>,
     /// Output level, 0..1: 1 except around a swap.
     gain: f32,
@@ -94,10 +96,11 @@ impl<A: AudioSource> Callback<A> {
         commands: rtrb::Consumer<Command>,
         scope: rtrb::Producer<f32>,
         retired: rtrb::Producer<PreparedPatch>,
+        record: Tap,
         sample_rate: f32,
     ) -> Self {
         let duck_step = 1.0 / (DUCK_S * sample_rate);
-        Self { source, commands, scope, retired, pending: None, gain: 1.0, duck_step }
+        Self { source, commands, scope, retired, record, pending: None, gain: 1.0, duck_step }
     }
 
     /// Send a patch we're done with to the main thread to be dropped.
@@ -143,6 +146,7 @@ impl<A: AudioSource> Callback<A> {
             // full, drop the sample: a gap in the picture is harmless,
             // waiting for the window would make a gap in the sound.
             let _ = self.scope.push(s);
+            self.record.push(s);
         }
     }
 }
@@ -151,14 +155,15 @@ impl<A: AudioSource> Callback<A> {
 ///
 /// `make` receives the device's sample rate and builds the source, so the
 /// source never has to guess the rate. Every output sample is also copied
-/// into `scope` for the window to draw, and replaced patches come back on
-/// `retired`. Returns the stream and its sample rate; audio stops when the
+/// into `scope` for the window to draw and offered to `record`, and replaced
+/// patches come back on `retired`. Returns the stream and its sample rate; audio stops when the
 /// stream is dropped.
 pub fn start_audio<A: AudioSource>(
     make: impl FnOnce(f32) -> A,
     commands: rtrb::Consumer<Command>,
     scope: rtrb::Producer<f32>,
     retired: rtrb::Producer<PreparedPatch>,
+    record: Tap,
 ) -> anyhow::Result<(cpal::Stream, f32)> {
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let supported = device.default_output_config()?;
@@ -177,7 +182,7 @@ pub fn start_audio<A: AudioSource>(
     let config = StreamConfig { buffer_size, ..supported.into() };
     let channels = config.channels as usize;
     let sample_rate = config.sample_rate as f32;
-    let mut callback = Callback::new(make(sample_rate), commands, scope, retired, sample_rate);
+    let mut callback = Callback::new(make(sample_rate), commands, scope, retired, record, sample_rate);
 
     let stream = device.build_output_stream(
         config,
@@ -206,7 +211,8 @@ mod tests {
         let (to_scope, _from_audio) = rtrb::RingBuffer::new(1 << 16);
         let (to_main, mut retired) = rtrb::RingBuffer::new(4);
         let engine = Engine::new(PreparedPatch::new(&sine), 48_000.0);
-        let mut callback = Callback::new(engine, commands, to_scope, to_main, 48_000.0);
+        let (tap, _recorded, _switch) = crate::live::record::tap(16);
+        let mut callback = Callback::new(engine, commands, to_scope, to_main, tap, 48_000.0);
 
         // Hold a note, let it settle, then swap patches mid-note.
         to_audio.push(Command::Note(NoteEvent::On { key: 69, velocity: 1.0 })).unwrap();

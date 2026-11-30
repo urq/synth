@@ -12,6 +12,7 @@
 pub mod audio;
 pub mod keys;
 pub mod player;
+pub mod record;
 pub mod reload;
 pub mod scope;
 pub mod spectrum;
@@ -26,6 +27,7 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 use crate::engine::PreparedPatch;
 use crate::live::audio::{start_audio, AudioSource, Command};
 use crate::live::keys::KeyTracker;
+use crate::live::record::Deck;
 use crate::live::scope::Scope;
 use crate::live::spectrum::{Spectrum, FFT_SIZE};
 use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPES, LFO_TARGETS, WAVES};
@@ -71,7 +73,10 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
     let (to_scope, mut from_audio) = rtrb::RingBuffer::new(SCOPE_QUEUE);
     let (to_main, mut retired) = rtrb::RingBuffer::new(RETIRED_QUEUE);
-    let (_stream, sample_rate) = start_audio(make, from_main, to_scope, to_main)?;
+    let (tap, recorded, switch) = record::tap(record::QUEUE);
+    let (_stream, sample_rate) = start_audio(make, from_main, to_scope, to_main, tap)?;
+    let mut deck = Deck::new(switch, recorded, sample_rate);
+    let mut r_was_down = false;
     let changes = match &panel {
         Panel::Patch(path) => Some(reload::watch(path)?),
         Panel::Playground(_) => None,
@@ -87,7 +92,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
     let mut pixels = vec![0u32; WIDTH * HEIGHT];
     let mut mouse_was_down = false;
     let mut toggles_down: Vec<Key> = Vec::new();
-    println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. Esc: quit.");
+    println!("Play with A S D F G H J K (white) and W E T Y U (black). Z/X: octave. Space: all notes off. R: record. Esc: quit.");
     println!("Spectrum: 20 Hz – 20 kHz left to right, grid lines at 100 Hz, 1 kHz, 10 kHz and every 20 dB.");
     match &panel {
         Panel::Playground(_) => print_playground_help(),
@@ -130,18 +135,29 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
         // Old patches the audio thread is done with get dropped here.
         while retired.pop().is_ok() {}
 
+        // R starts or stops recording on the press, not while held.
+        let r_down = down.contains(&Key::R);
+        let toggled = if r_down && !r_was_down { deck.toggle() } else { Ok(()) };
+        r_was_down = r_down;
+        // A recording problem (can't create the file, disk full) is reported
+        // but doesn't stop you playing.
+        if let Err(e) = toggled.and_then(|()| deck.drain()) {
+            eprintln!("recording failed: {e:#}");
+        }
+
         pixels.fill(BG);
-        match &panel {
+        let status = match &panel {
             Panel::Playground(controls) => {
-                window.set_title(&title(&keys, controls));
                 draw_buttons(&mut pixels, controls.wave.load(Ordering::Relaxed));
+                title(&keys, controls)
             }
             Panel::Patch(path) => {
                 let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
                 let flag = if patch_error { " · PATCH ERROR (see terminal)" } else { "" };
-                window.set_title(&format!("synth — {name} · octave {} (A = C{}){flag}", keys.octave(), keys.octave()));
+                format!("synth — {name} · octave {} (A = C{}){flag}", keys.octave(), keys.octave())
             }
-        }
+        };
+        window.set_title(&format!("{}{status}", if deck.is_recording() { "● REC · " } else { "" }));
         draw_keyboard(&mut pixels, &down);
         scope.drain(&mut from_audio);
         draw_scope(&mut pixels, scope.sweep());
@@ -152,7 +168,8 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow:
         draw_spectrum(&mut pixels, analyzer.levels());
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
-    Ok(())
+    // Quitting mid-recording still leaves a finished, playable file.
+    deck.stop()
 }
 
 fn print_playground_help() {
