@@ -17,6 +17,8 @@
 //! "settled" convention as the envelopes. Most of the audible slide happens
 //! in the first quarter of that time.
 
+use crate::signal::{Ctx, Signal};
+
 /// What's left of the distance when the glide time is up: 0.1%.
 const SETTLED: f32 = 0.001;
 
@@ -52,11 +54,45 @@ impl Glide {
     }
 }
 
+/// A frequency signal with glide applied. See [`crate::signal::SignalExt::glide`].
+#[derive(Debug, Clone)]
+pub struct Glided<S> {
+    pub(crate) input: S,
+    pub(crate) glide: Glide,
+    /// Whether any sample has been made yet: the very first note starts on
+    /// its pitch rather than sliding in from the glide's default.
+    pub(crate) started: bool,
+}
+
+impl<S: Signal> Signal for Glided<S> {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        let target = self.input.next(ctx);
+        if !self.started {
+            self.glide.jump_to(target);
+            self.started = true;
+        }
+        self.glide.next(target, ctx.sample_rate)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RATE: f32 = 48_000.0;
+
+    #[test]
+    fn glided_signal_slides_between_notes() {
+        use crate::signal::{note, Ctx, Signal, SignalExt};
+        let mut pitch = note().glide(0.1);
+        let mut ctx = Ctx { freq: 220.0, ..Ctx::new(RATE) };
+        assert_eq!(pitch.next(&ctx), 220.0, "the first note starts on pitch, not sliding in from somewhere");
+        ctx.freq = 440.0;
+        let path: Vec<f32> = (0..(0.2 * RATE) as usize).map(|_| pitch.next(&ctx)).collect();
+        assert!(path[0] < 230.0, "a new note doesn't jump");
+        let t = path.iter().position(|&hz| cents(hz, 440.0) <= 1.0).unwrap() as f32 / RATE;
+        assert!((0.09..=0.11).contains(&t), "arrives at the glide time, got {t:.4} s");
+    }
 
     fn cents(a: f32, b: f32) -> f32 {
         1200.0 * (a / b).log2().abs()

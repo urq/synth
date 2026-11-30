@@ -1,0 +1,1017 @@
+//! Build out/glossary.html: an auditory glossary of the words people use for
+//! sounds, each with one or more sounds to play and the code that made them.
+//!
+//! Run:  cargo run --release --example glossary && open out/glossary.html
+//!
+//! Each sound is written once, inside `sound!`, which both builds it and
+//! captures its source text with `stringify!`, so the snippet on the page is
+//! always exactly the code that rendered the WAV next to it.
+//!
+//! Sounds within one term are **level-matched** before saving. Louder almost
+//! always sounds "better" to our ears, so producers match levels before
+//! comparing two versions of a sound; without it, "bright vs dark" would
+//! partly be "loud vs quiet". Tone words (steady sounds) are matched by RMS,
+//! the average loudness. Shape and movement words are matched by peak, so
+//! both sounds start equally loud and differ in what happens next: matching
+//! a decaying sound's *average* to a steady one would make its first hit
+//! far louder.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use synth::env::adsr;
+use synth::event::{key_from_name, key_to_freq};
+use synth::lfo::{lfo, LfoShape};
+use synth::noise::white_noise;
+use synth::osc::{osc, saw, sine, square, transpose, triangle, Waveform};
+use synth::plot::{plot_spectrum, plot_waveform};
+use synth::render::write_wav;
+use synth::signal::{note, Ctx, Signal, SignalExt};
+
+const RATE: f32 = 48_000.0;
+const OUT: &str = "out/glossary";
+/// Tone words: every sound is scaled to this RMS level (about −20 dBFS) ...
+const TARGET_RMS: f32 = 0.1;
+/// ... unless that would push a peak past this.
+const MAX_PEAK: f32 = 0.95;
+/// Shape and movement words: every sound's peak is scaled to this, which
+/// puts a steady saw at about the same loudness as the tone words.
+const TARGET_PEAK: f32 = 0.25;
+
+/// One sound: a label, the code that built it, the built signal, and how
+/// to play the term's notes on it.
+struct Sound {
+    label: &'static str,
+    code: String,
+    voice: Box<dyn Signal>,
+    play: Play,
+}
+
+/// How a sound plays the term's notes.
+#[derive(Clone, Copy)]
+enum Play {
+    /// Each note starts fresh (envelopes retrigger) and is held for this
+    /// fraction of its length: 1.0 runs into the next note, 0.3 is short
+    /// and detached.
+    Each(f32),
+    /// One long held note that changes pitch: the gate stays open, so the
+    /// envelopes never restart between notes.
+    Legato,
+}
+
+/// Build a sound and keep its source text: `sound!("label", expr)`, or
+/// `sound!("label", expr, Play::Legato)` to choose how it plays.
+macro_rules! sound {
+    ($label:expr, $voice:expr) => {
+        sound!($label, $voice, Play::Each(1.0))
+    };
+    ($label:expr, $voice:expr, $play:expr) => {
+        Sound { label: $label, code: chain(stringify!($voice)), voice: Box::new($voice), play: $play }
+    };
+}
+
+/// Which picture explains a term best.
+enum View {
+    /// Which frequencies are in it: for tone words.
+    Spectrum,
+    /// Level over time: for envelope and movement words.
+    Wave,
+}
+
+struct Term {
+    name: &'static str,
+    /// What people mean by the word.
+    means: &'static str,
+    /// What to listen for in the sounds below it.
+    listen: &'static str,
+    /// The notes each sound plays: (note name, seconds until the next one),
+    /// then how long to let the last one ring.
+    notes: &'static [(&'static str, f32)],
+    tail_s: f32,
+    view: View,
+    sounds: Vec<Sound>,
+}
+
+struct Group {
+    title: &'static str,
+    intro: &'static str,
+    terms: Vec<Term>,
+}
+
+fn groups() -> Vec<Group> {
+    vec![Group {
+        title: "Tone and brightness",
+        intro: "Words for a sound's frequency content, which you can see in its spectrum: how much \
+                high-frequency energy it has, and which harmonics are present.",
+        terms: vec![
+            Term {
+                name: "bright vs dark",
+                means: "How much high-frequency content a sound has. Bright sounds are full of upper harmonics; \
+                        dark ones have had them filtered away.",
+                listen: "The same saw note. Open, it buzzes and cuts; with the filter at 400 Hz it turns muffled, \
+                         like hearing it through a wall. In the spectrum, the dark one's harmonics fall away past 400 Hz.",
+                notes: &[("A3", 1.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("bright: filter open", saw(note()).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                    sound!("dark: filter at 400 Hz", saw(note()).ladder(400.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                ],
+            },
+            Term {
+                name: "warm vs cold",
+                means: "Warm is the most overloaded word in audio, but it usually means rich in low mids, gently \
+                        rounded highs, and a little drift or movement, like analog gear. Cold means static, exact \
+                        and edgy, often called sterile or digital.",
+                listen: "Warm: two saws a few cents apart (they slowly drift against each other) under a gentle filter. \
+                         Cold: one unfiltered square, perfectly steady.",
+                notes: &[("A3", 2.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "warm: detuned saws, gently filtered",
+                        saw(note())
+                            .mix(saw(note().scale(1.004)), 0.5)
+                            .ladder(1200.0, 0.1)
+                            .mul(adsr(0.02, 0.0, 1.0, 0.3))
+                    ),
+                    sound!("cold: one static square", square(note()).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                ],
+            },
+            Term {
+                name: "harsh vs smooth",
+                means: "Harsh sounds have too much energy where our ears are most sensitive, roughly 2–5 kHz, and \
+                        feel piercing or tiring. Smooth ones are easy to listen to for a long time.",
+                listen: "Both are the same saw. The harsh one has a resonant filter peak near 3.5 kHz pushing that \
+                         range forward; the smooth one is rolled off well below it. Notice the urge to turn the \
+                         harsh one down.",
+                notes: &[("A4", 1.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "harsh: resonant peak at 3.5 kHz",
+                        saw(note()).ladder(3500.0, 0.9).mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                    sound!(
+                        "smooth: rolled off at 1.5 kHz",
+                        saw(note()).ladder(1500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                ],
+            },
+            Term {
+                name: "hollow",
+                means: "A sound missing its even harmonics: it sounds woody, reedy or clarinet-like, as if \
+                        it has a hole in the middle.",
+                listen: "A square has only odd harmonics (1st, 3rd, 5th, ...). A saw has all of them. In the \
+                         spectra, every other spike is missing from the square.",
+                notes: &[("A3", 1.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "hollow: square, odd harmonics only",
+                        square(note()).ladder(4000.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                    sound!(
+                        "full: saw, every harmonic",
+                        saw(note()).ladder(4000.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                ],
+            },
+            Term {
+                name: "thin vs fat",
+                means: "Thin sounds lack low end and body, and occupy a narrow slice of the spectrum. Fat sounds \
+                        are wide and heavy: several oscillators, slightly detuned, often with a sub-octave.",
+                listen: "Thin: one narrow pulse, whose fundamental is weak next to its buzz. Fat: two detuned saws \
+                         plus a square an octave below, through the same filter.",
+                notes: &[("A2", 2.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "thin: one narrow pulse",
+                        osc(Waveform::Square { width: 0.1 }, note()).ladder(3000.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                    sound!(
+                        "fat: detuned saws + sub-octave square",
+                        saw(note())
+                            .mix(saw(note().scale(1.006)), 0.5)
+                            .add(square(note().scale(0.5)).scale(0.6))
+                            .ladder(3000.0, 0.0)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                ],
+            },
+            Term {
+                name: "buzzy",
+                means: "Lots of evenly spread harmonics with sharp edges in the waveform: the raw sound of an \
+                        unfiltered synth oscillator, like a bee or an electric razor.",
+                listen: "An unfiltered saw, then an unfiltered narrow pulse, which is buzzier and more nasal still. \
+                         Compare with 'pure' below.",
+                notes: &[("A2", 1.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("saw", saw(note()).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                    sound!("narrow pulse", osc(Waveform::Square { width: 0.1 }, note()).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                ],
+            },
+            Term {
+                name: "pure",
+                means: "A single frequency with no harmonics: a sine wave. Smooth and simple, like a tuning \
+                        fork or a whistle. Rare on its own in music, but the building block of everything else.",
+                listen: "One spike in the spectrum and nothing else. At low volume it can be hard to tell what \
+                         pitch it is, because harmonics are much of how we place a note.",
+                notes: &[("A3", 1.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![sound!("sine", sine(note()).mul(adsr(0.01, 0.0, 1.0, 0.25)))],
+            },
+            Term {
+                name: "breathy / airy",
+                means: "A tone with some noise in it, like air escaping around a flute player's lips or a \
+                        whispery voice. 'Air' also names the very top of the spectrum, above about 10 kHz.",
+                listen: "A soft triangle tone with filtered noise mixed in underneath, then the same tone without it. \
+                         The noise shows as a raised floor across the whole spectrum.",
+                notes: &[("A4", 2.0)],
+                tail_s: 0.4,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "breathy: tone + noise",
+                        triangle(note()).mix(white_noise(7).ladder(9000.0, 0.0), 0.2).mul(adsr(0.08, 0.0, 1.0, 0.35))
+                    ),
+                    sound!("plain: tone alone", triangle(note()).mul(adsr(0.08, 0.0, 1.0, 0.35))),
+                ],
+            },
+        ],
+    },
+    Group {
+        title: "Shape over time",
+        intro: "Words for how a sound changes from the moment a note starts until after it ends: its envelopes. \
+                The pictures show the waveform over the whole phrase, so you can see each shape.",
+        terms: vec![
+            Term {
+                name: "plucky",
+                means: "Starts bright and dies away quickly, like a plucked string. The filter envelope does most \
+                        of the work: it snaps open at the start of each note, then closes.",
+                listen: "Each note pops and then darkens and fades, even though the notes are held. Compare the \
+                         second sound: same notes, steady filter and level.",
+                notes: &[("A2", 0.3), ("C3", 0.3), ("E3", 0.3), ("A3", 0.6)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "plucky: filter and level decay to nothing",
+                        saw(note())
+                            .ladder(adsr(0.002, 0.18, 0.0, 0.1).scale(4000.0).offset(200.0), 0.3)
+                            .mul(adsr(0.002, 0.35, 0.0, 0.1))
+                    ),
+                    sound!("held: steady filter and level", saw(note()).ladder(1200.0, 0.3).mul(adsr(0.01, 0.0, 1.0, 0.1))),
+                ],
+            },
+            Term {
+                name: "punchy vs soft",
+                means: "Punchy sounds hit hard at the start: an instant attack with a bright, loud first moment \
+                        that quickly settles. Soft sounds fade in, with no edge at the front.",
+                listen: "Four repeated notes. Punchy: each one thumps, then settles back. Soft: each one eases in \
+                         over about a tenth of a second.",
+                notes: &[("A2", 0.4), ("A2", 0.4), ("A2", 0.4), ("A2", 0.4)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "punchy: instant attack, bright first moment",
+                        saw(note())
+                            .ladder(adsr(0.001, 0.08, 0.15, 0.1).scale(5000.0).offset(300.0), 0.2)
+                            .mul(adsr(0.001, 0.12, 0.6, 0.1)),
+                        Play::Each(0.7)
+                    ),
+                    sound!(
+                        "soft: slow attack, steady filter",
+                        saw(note()).ladder(900.0, 0.0).mul(adsr(0.12, 0.0, 1.0, 0.2)),
+                        Play::Each(0.7)
+                    ),
+                ],
+            },
+            Term {
+                name: "snappy",
+                means: "An extremely fast filter envelope: a tight 'tick' or 'blip' at the start of each note. \
+                        Tight, funky basslines live here.",
+                listen: "Snappy: the filter opens and shuts within 30 ms, so each note is mostly a click of \
+                         brightness. Loose: the same, but the filter closes over a quarter of a second.",
+                notes: &[
+                    ("A2", 0.2),
+                    ("A2", 0.2),
+                    ("C3", 0.2),
+                    ("A2", 0.2),
+                    ("E3", 0.2),
+                    ("A2", 0.2),
+                    ("D3", 0.2),
+                    ("C3", 0.2),
+                ],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "snappy: filter decay 30 ms",
+                        saw(note())
+                            .ladder(adsr(0.0005, 0.03, 0.0, 0.05).scale(6000.0).offset(150.0), 0.5)
+                            .mul(adsr(0.001, 0.2, 0.3, 0.1)),
+                        Play::Each(0.8)
+                    ),
+                    sound!(
+                        "loose: filter decay 250 ms",
+                        saw(note())
+                            .ladder(adsr(0.0005, 0.25, 0.0, 0.05).scale(6000.0).offset(150.0), 0.5)
+                            .mul(adsr(0.001, 0.2, 0.3, 0.1)),
+                        Play::Each(0.8)
+                    ),
+                ],
+            },
+            Term {
+                name: "percussive vs sustained",
+                means: "Percussive sounds die away on their own, however long the key is held, like a drum or a \
+                        piano. Sustained sounds hold steady for as long as the key is down, like an organ.",
+                listen: "Both notes are held for the full 1.8 s. The percussive one has faded out well before \
+                         that: its sustain level is zero.",
+                notes: &[("A3", 1.8)],
+                tail_s: 0.4,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("percussive: sustain 0", saw(note()).ladder(2500.0, 0.0).mul(adsr(0.002, 0.5, 0.0, 0.3))),
+                    sound!("sustained: sustain 1", saw(note()).ladder(2500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                ],
+            },
+            Term {
+                name: "swell",
+                means: "A sound that grows slowly into full volume: a very slow attack. Pads, strings and \
+                        'reverse'-feeling builds.",
+                listen: "Over a second and a half the note rises out of silence. Nothing about the tone changes, \
+                         only the level.",
+                notes: &[("A3", 3.0)],
+                tail_s: 0.6,
+                view: View::Wave,
+                sounds: vec![sound!(
+                    "attack 1.5 s",
+                    saw(note()).mix(saw(note().scale(1.004)), 0.5).ladder(1500.0, 0.0).mul(adsr(1.5, 0.0, 1.0, 0.6))
+                )],
+            },
+            Term {
+                name: "transient / click",
+                means: "The transient is the first few milliseconds of a sound, where most of its punch and \
+                        character lives. An instant start or stop makes a click: the waveform jumps.",
+                listen: "Pure sines, so there's nothing to hide the click behind. The first is switched on and off \
+                         instantly (a square LFO used as an on/off switch, in time with the notes), and ticks at \
+                         every start and stop. With 10 ms fades instead, the ticks are gone.",
+                notes: &[("Bb3", 0.5), ("Bb3", 0.5), ("Bb3", 0.5)],
+                tail_s: 0.2,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "switched instantly: clicks",
+                        sine(note()).mul(lfo(LfoShape::Square, 2.0).offset(1.0).scale(0.5)),
+                        Play::Each(0.5)
+                    ),
+                    sound!(
+                        "10 ms attack and release: clean",
+                        sine(note()).mul(adsr(0.01, 0.0, 1.0, 0.01)),
+                        Play::Each(0.5)
+                    ),
+                ],
+            },
+            Term {
+                name: "tail / ring-out",
+                means: "What a sound does after you let go of the key: the release. A long tail rings on and \
+                        blurs into what follows; a short one stops dead.",
+                listen: "Both notes are held for only 0.4 s. One stops almost immediately; the other fades over \
+                         one and a half seconds.",
+                notes: &[("A3", 0.4)],
+                tail_s: 1.8,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("short release: 50 ms", saw(note()).ladder(2000.0, 0.0).mul(adsr(0.005, 0.0, 1.0, 0.05))),
+                    sound!("long release: 1.5 s", saw(note()).ladder(2000.0, 0.0).mul(adsr(0.005, 0.0, 1.0, 1.5))),
+                ],
+            },
+            Term {
+                name: "staccato vs legato",
+                means: "Staccato: short, detached notes with gaps between them. Legato: notes joined smoothly, \
+                        each one flowing into the next with no gap and no fresh attack.",
+                listen: "The same line and the same sound. Staccato holds each note for about a third of its time. \
+                         Legato keeps the key down throughout and just changes pitch, so the envelope never restarts.",
+                notes: &[("A3", 0.3), ("E4", 0.3), ("D4", 0.3), ("C4", 0.3), ("B3", 0.3), ("A3", 0.6)],
+                tail_s: 0.2,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "staccato: each note short",
+                        saw(note()).ladder(1800.0, 0.2).mul(adsr(0.005, 0.0, 1.0, 0.05)),
+                        Play::Each(0.35)
+                    ),
+                    sound!(
+                        "legato: joined, no retrigger",
+                        saw(note()).ladder(1800.0, 0.2).mul(adsr(0.005, 0.0, 1.0, 0.05)),
+                        Play::Legato
+                    ),
+                ],
+            },
+        ],
+    },
+    Group {
+        title: "Movement",
+        intro: "Words for sounds that change while a note is held, usually because an LFO (a slow oscillator) \
+                is moving the pitch, the volume, or the filter.",
+        terms: vec![
+            Term {
+                name: "static vs evolving",
+                means: "A static sound stays exactly the same while held. An evolving one keeps changing, which \
+                        keeps long notes interesting; pads and drones depend on it.",
+                listen: "Both are the same detuned saws. In the evolving one, a slow LFO sweeps the filter between \
+                         300 Hz and 2.4 kHz every five seconds.",
+                notes: &[("A2", 5.0)],
+                tail_s: 0.4,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "static: fixed filter",
+                        saw(note()).mix(saw(note().scale(1.004)), 0.5).ladder(900.0, 0.3).mul(adsr(0.05, 0.0, 1.0, 0.4))
+                    ),
+                    sound!(
+                        "evolving: slow LFO on the cutoff",
+                        saw(note())
+                            .mix(saw(note().scale(1.004)), 0.5)
+                            .ladder(transpose(300.0, lfo(LfoShape::Triangle, 0.2).scale(1.5).offset(1.5)), 0.3)
+                            .mul(adsr(0.05, 0.0, 1.0, 0.4))
+                    ),
+                ],
+            },
+            Term {
+                name: "vibrato",
+                means: "A gentle, regular wobble in pitch, the way singers and violinists add warmth to a held \
+                        note.",
+                listen: "The pitch swings a quarter of a semitone either way, five and a half times a second.",
+                notes: &[("A4", 2.5)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![sound!(
+                    "pitch LFO, 5.5 Hz",
+                    saw(transpose(note(), lfo(LfoShape::Sine, 5.5).scale(0.02))).ladder(3000.0, 0.0).mul(adsr(
+                        0.01, 0.0, 1.0, 0.3
+                    ))
+                )],
+            },
+            Term {
+                name: "tremolo",
+                means: "A regular wobble in volume. (Guitar amps often label this 'vibrato', which adds to the \
+                        confusion.)",
+                listen: "The level swings between 40% and 100% six times a second; the pitch stays put. The \
+                         waveform picture shows the pulsing outline.",
+                notes: &[("A3", 2.5)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![sound!(
+                    "volume LFO, 6 Hz",
+                    saw(note())
+                        .ladder(3000.0, 0.0)
+                        .mul(lfo(LfoShape::Sine, 6.0).scale(0.3).offset(0.7))
+                        .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                )],
+            },
+            Term {
+                name: "wobble / wub",
+                means: "An LFO opening and closing a resonant filter on a bass note, in time with the music: \
+                        the signature of dubstep.",
+                listen: "4 wobbles a second, which is eighth notes at 120 BPM. Producers speed the rate up and \
+                         down in time with the beat to make rhythms.",
+                notes: &[("A1", 4.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![sound!(
+                    "filter LFO at 4 Hz",
+                    saw(note())
+                        .mix(saw(note().scale(1.005)), 0.5)
+                        .ladder(transpose(150.0, lfo(LfoShape::Sine, 4.0).scale(1.5).offset(1.5)), 0.6)
+                        .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                )],
+            },
+            Term {
+                name: "sweep",
+                means: "Moving the filter cutoff steadily across a wide range, usually upward to build tension \
+                        before a drop, or downward to wind energy back.",
+                listen: "The cutoff rises from 100 Hz to 6.4 kHz over four seconds: from muffled to wide open.",
+                notes: &[("A2", 4.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![sound!(
+                    "cutoff 100 Hz to 6.4 kHz",
+                    saw(note())
+                        .ladder(transpose(100.0, lfo(LfoShape::Saw, 0.25).scale(3.0).offset(3.0)), 0.3)
+                        .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                )],
+            },
+            Term {
+                name: "beating / shimmer",
+                means: "Two nearly identical pitches drifting in and out of step, which makes the sound pulse or \
+                        shimmer. The basis of 'detune', chorus effects, and much of what makes analog synths \
+                        sound alive.",
+                listen: "One saw, then two saws 5 cents apart. The pair swells and thins about once a second, \
+                         and sounds wider and livelier.",
+                notes: &[("A3", 3.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("one saw", saw(note()).ladder(2500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!(
+                        "two saws, 5 cents apart",
+                        saw(note()).mix(saw(note().scale(1.003)), 0.5).ladder(2500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+            Term {
+                name: "glide / portamento",
+                means: "Sliding from one note's pitch to the next instead of jumping, like a trombone or a singer \
+                        scooping between notes.",
+                listen: "The same legato line, without and with a 150 ms glide on the pitch.",
+                notes: &[("A2", 0.4), ("A3", 0.4), ("E3", 0.4), ("G3", 0.4), ("A2", 0.8)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "no glide: pitch jumps",
+                        saw(note()).ladder(1500.0, 0.3).mul(adsr(0.01, 0.0, 1.0, 0.2)),
+                        Play::Legato
+                    ),
+                    sound!(
+                        "glide 150 ms: pitch slides",
+                        saw(note().glide(0.15)).ladder(1500.0, 0.3).mul(adsr(0.01, 0.0, 1.0, 0.2)),
+                        Play::Legato
+                    ),
+                ],
+            },
+            Term {
+                name: "sample & hold",
+                means: "A new random value several times a second, held steady in between, usually sent to the \
+                        filter. The classic 'computer thinking' bleep sound of old sci-fi.",
+                listen: "Eight random filter settings a second on one held note.",
+                notes: &[("A3", 4.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![sound!(
+                    "random cutoff, 8 times a second",
+                    square(note())
+                        .ladder(lfo(LfoShape::SampleHold, 8.0).scale(1500.0).offset(1800.0), 0.7)
+                        .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                )],
+            },
+        ],
+    },
+    Group {
+        title: "Filter character",
+        intro: "Words for what the filter itself adds, especially its resonance: the peak it makes at the cutoff \
+                frequency.",
+        terms: vec![
+            Term {
+                name: "resonant vs flat",
+                means: "Resonance boosts the frequencies right at the cutoff, making a vocal, whistling peak that \
+                        rides along as the filter moves. With none, the filter just darkens the sound.",
+                listen: "The same upward sweep, without and with resonance. The resonant one sings a rising note \
+                         of its own on top of the saw.",
+                notes: &[("A2", 4.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "flat: resonance 0",
+                        saw(note())
+                            .ladder(transpose(100.0, lfo(LfoShape::Saw, 0.25).scale(3.0).offset(3.0)), 0.0)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "resonant: resonance 0.85",
+                        saw(note())
+                            .ladder(transpose(100.0, lfo(LfoShape::Saw, 0.25).scale(3.0).offset(3.0)), 0.85)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+            Term {
+                name: "squelchy / acid",
+                means: "A bassline through a strongly resonant filter with a quick envelope on each note, so every \
+                        note 'squelches'. The sound of acid house, from the TB-303 bass machine.",
+                listen: "A sixteenth-note line with a short slide between notes. Then the same line with the \
+                         resonance off: the squelch is almost all resonance.",
+                notes: &[
+                    ("A1", 0.125),
+                    ("A1", 0.125),
+                    ("A2", 0.125),
+                    ("A1", 0.125),
+                    ("C2", 0.125),
+                    ("A1", 0.125),
+                    ("G1", 0.125),
+                    ("A1", 0.125),
+                    ("A1", 0.125),
+                    ("A2", 0.125),
+                    ("A1", 0.125),
+                    ("E2", 0.125),
+                    ("D2", 0.125),
+                    ("A1", 0.125),
+                    ("C2", 0.125),
+                    ("G1", 0.125),
+                ],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "acid: resonance 0.85",
+                        saw(note().glide(0.04))
+                            .ladder(adsr(0.001, 0.15, 0.0, 0.05).scale(2500.0).offset(180.0), 0.85)
+                            .mul(adsr(0.001, 0.0, 1.0, 0.03)),
+                        Play::Each(0.5)
+                    ),
+                    sound!(
+                        "same line, resonance 0",
+                        saw(note().glide(0.04))
+                            .ladder(adsr(0.001, 0.15, 0.0, 0.05).scale(2500.0).offset(180.0), 0.0)
+                            .mul(adsr(0.001, 0.0, 1.0, 0.03)),
+                        Play::Each(0.5)
+                    ),
+                ],
+            },
+            Term {
+                name: "self-oscillation",
+                means: "Turn the resonance far enough and the filter rings on its own, producing a pure, whistling \
+                        tone even with almost no input. Players use it as an extra oscillator.",
+                listen: "Only a whisper of noise goes in; the tone you hear is the filter itself. Its pitch follows \
+                         the cutoff, which here follows the note played.",
+                notes: &[("A4", 0.6), ("E5", 0.6), ("A5", 1.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![sound!(
+                    "resonance 1.05, cutoff = note",
+                    white_noise(1).scale(0.01).ladder(note(), 1.05).mul(adsr(0.01, 0.0, 1.0, 0.2))
+                )],
+            },
+        ],
+    },
+    Group {
+        title: "Pitch, register and grit",
+        intro: "Words for where a sound sits in the frequency range, how thick its pitch is, and the dirt added \
+                on purpose (or by accident).",
+        terms: vec![
+            Term {
+                name: "sub / sub-bass",
+                means: "The lowest octave or so, below about 60 Hz: felt in the chest more than heard. Usually a \
+                        sine an octave below the bass note.",
+                listen: "Use headphones or proper speakers; laptop speakers can't play it. The second sound adds a \
+                         sine an octave down, and the bass gains weight without sounding brighter.",
+                notes: &[("A2", 2.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("bass alone", saw(note()).ladder(700.0, 0.2).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!(
+                        "bass + sub-octave sine",
+                        saw(note()).ladder(700.0, 0.2).add(sine(note().scale(0.5)).scale(0.8)).mul(adsr(
+                            0.01, 0.0, 1.0, 0.3
+                        ))
+                    ),
+                ],
+            },
+            Term {
+                name: "detuned",
+                means: "Two or more oscillators set slightly apart in pitch. A little sounds rich and wide; a lot \
+                        sounds sour or out of tune, on purpose in some genres.",
+                listen: "Two saws at 0, 7 and 25 cents apart (a cent is a hundredth of a semitone). At 0 they merge \
+                         into one; at 7 they shimmer; at 25 they're audibly two pitches.",
+                notes: &[("A3", 3.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "0 cents",
+                        saw(note()).mix(saw(note()), 0.5).ladder(2500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "7 cents",
+                        saw(note()).mix(saw(note().scale(1.00405)), 0.5).ladder(2500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "25 cents",
+                        saw(note()).mix(saw(note().scale(1.01455)), 0.5).ladder(2500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+            Term {
+                name: "frequency ranges",
+                means: "The names mixing engineers give to parts of the spectrum, as in 'it's muddy' (too much \
+                        250–500 Hz) or 'it needs air' (more above 10 kHz).",
+                listen: "A sine in the middle of each range. They are all equally loud by the numbers, but the \
+                         lowest and highest sound quieter: our ears are most sensitive around 1–5 kHz.",
+                notes: &[("A3", 1.2)],
+                tail_s: 0.2,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("sub: 40 Hz", sine(40.0).mul(adsr(0.02, 0.0, 1.0, 0.2))),
+                    sound!("bass: 120 Hz", sine(120.0).mul(adsr(0.02, 0.0, 1.0, 0.2))),
+                    sound!("low mids, 'mud': 350 Hz", sine(350.0).mul(adsr(0.02, 0.0, 1.0, 0.2))),
+                    sound!("mids: 1 kHz", sine(1000.0).mul(adsr(0.02, 0.0, 1.0, 0.2))),
+                    sound!("presence: 3 kHz", sine(3000.0).mul(adsr(0.02, 0.0, 1.0, 0.2))),
+                    sound!("air: 12 kHz", sine(12_000.0).mul(adsr(0.02, 0.0, 1.0, 0.2))),
+                ],
+            },
+            Term {
+                name: "saturated / driven",
+                means: "Pushed hard into something that rounds off its peaks, like an overdriven amp or tape. Adds \
+                        harmonics, so the sound gets thicker, brighter and more aggressive.",
+                listen: "The same dark saw, clean and then turned up 8 times into the soft clipper. The driven one \
+                         is brighter even though the filter didn't move: clipping made new harmonics.",
+                notes: &[("A2", 2.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("clean", saw(note()).ladder(500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!(
+                        "driven: ×8 into the soft clipper",
+                        saw(note()).ladder(500.0, 0.0).scale(8.0).soft_clip().mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+            Term {
+                name: "aliasing / digital",
+                means: "Harmonics too high for the sample rate fold back down as ghost tones that don't belong to \
+                        the note: a glassy, metallic, 'cheap digital' sound. Sometimes avoided, sometimes used on \
+                        purpose for lo-fi grit.",
+                listen: "A saw rising six octaves. The naive one gets ghost tones sweeping downward as it climbs; \
+                         the band-limited one (PolyBLEP, from step 5) stays clean.",
+                notes: &[("A2", 4.0)],
+                tail_s: 0.2,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "naive: aliases",
+                        saw(transpose(note(), lfo(LfoShape::Saw, 0.25).scale(3.0).offset(3.0))).naive().mul(adsr(
+                            0.01, 0.0, 1.0, 0.1
+                        ))
+                    ),
+                    sound!(
+                        "band-limited: clean",
+                        saw(transpose(note(), lfo(LfoShape::Saw, 0.25).scale(3.0).offset(3.0))).mul(adsr(
+                            0.01, 0.0, 1.0, 0.1
+                        ))
+                    ),
+                ],
+            },
+            Term {
+                name: "noisy / hiss",
+                means: "Random, pitchless sound spread across the whole spectrum. On its own it's the raw material \
+                        for hi-hats, snares, wind and risers; under a tone it adds grit or breath.",
+                listen: "Plain noise, then a filtered saw with a little noise mixed underneath.",
+                notes: &[("A3", 1.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("noise alone", white_noise(3).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!(
+                        "tone + hiss",
+                        saw(note()).ladder(1500.0, 0.0).mix(white_noise(3), 0.1).mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+        ],
+    }]
+}
+
+/// Lay out captured source text as a builder chain, one `.method(...)` per
+/// line when it's too long for one, the way rustfmt would. `stringify!`
+/// keeps the tokens but not the layout.
+fn chain(src: &str) -> String {
+    let flat = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.len() <= 70 {
+        return flat;
+    }
+    let mut out = String::new();
+    let mut depth = 0;
+    for (i, c) in flat.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '.' if depth == 0 && flat[i + 1..].starts_with(char::is_alphabetic) => out.push_str("\n    "),
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Play a term's notes through a sound, one after another.
+fn render(term: &Term, sound: &mut Sound) -> Vec<f32> {
+    let mut ctx = Ctx::new(RATE);
+    let mut out = Vec::new();
+    for (i, &(name, length_s)) in term.notes.iter().enumerate() {
+        ctx.freq = key_to_freq(key_from_name(name).unwrap_or_else(|| panic!("bad note name {name}")));
+        let (held_s, retrigger) = match sound.play {
+            Play::Each(fraction) => (length_s * fraction, true),
+            Play::Legato => (length_s, i == 0),
+        };
+        let (length, held) = ((length_s * RATE).round() as usize, (held_s * RATE).round() as usize);
+        for j in 0..length {
+            ctx.trigger = retrigger && j == 0;
+            ctx.gate = j < held;
+            out.push(sound.voice.next(&ctx));
+        }
+    }
+    ctx.gate = false;
+    out.extend((0..(term.tail_s * RATE).round() as usize).map(|_| sound.voice.next(&ctx)));
+    out
+}
+
+/// "A3 for 1.5 s", or a summary for longer lines.
+fn describe(notes: &[(&str, f32)]) -> String {
+    if notes.len() <= 3 {
+        notes.iter().map(|(n, s)| format!("{n} for {s} s")).collect::<Vec<_>>().join(", then ")
+    } else {
+        let total: f32 = notes.iter().map(|(_, s)| s).sum();
+        format!("a {}-note line over {total:.1} s", notes.len())
+    }
+}
+
+/// Color a snippet for the page: functions (where signals come from),
+/// methods (the patch cables between them), numbers, and type names. A
+/// tiny hand-rolled highlighter is enough, since snippets are single
+/// expressions.
+fn highlight(code: &str) -> String {
+    let chars: Vec<char> = code.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        let c = chars[i];
+        let class = if c.is_ascii_digit() {
+            // 20_000.0, 1.004: digits, underscores, and a dot followed by a digit.
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric()
+                    || chars[i] == '_'
+                    || (chars[i] == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)))
+            {
+                i += 1;
+            }
+            Some("n")
+        } else if c.is_alphabetic() || c == '_' {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            if c.is_uppercase() {
+                Some("t")
+            } else if chars.get(i) == Some(&'(') {
+                Some(if start > 0 && chars[start - 1] == '.' { "m" } else { "f" })
+            } else {
+                None
+            }
+        } else {
+            i += 1;
+            None
+        };
+        let text = escape(&chars[start..i].iter().collect::<String>());
+        match class {
+            Some(class) => write!(out, "<span class={class}>{text}</span>").unwrap(),
+            None => out.push_str(&text),
+        }
+    }
+    out
+}
+
+/// Scale to the target level for the term's kind (see the module docs).
+///
+/// RMS is measured around the average, not around zero: a narrow pulse
+/// spends most of its time at −1, so it sits off-center (a **DC offset**).
+/// That offset is silent, and counting it would make the pulse quieter than
+/// everything it's compared with.
+fn match_level(samples: &mut [f32], view: &View) {
+    let n = samples.len() as f32;
+    let mean = samples.iter().sum::<f32>() / n;
+    let rms = (samples.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / n).sqrt();
+    let peak = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    if peak > 0.0 {
+        let gain = match view {
+            View::Spectrum => (TARGET_RMS / rms).min(MAX_PEAK / peak),
+            View::Wave => TARGET_PEAK / peak,
+        };
+        samples.iter_mut().for_each(|x| *x *= gain);
+    }
+}
+
+fn slug(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect()
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn main() -> anyhow::Result<()> {
+    std::fs::create_dir_all(OUT)?;
+    let mut html = String::from(HEAD);
+    let mut count = 0;
+    let mut groups = groups();
+
+    // Table of contents.
+    html.push_str("<nav>");
+    for g in &groups {
+        let links: Vec<String> =
+            g.terms.iter().map(|t| format!("<a href=\"#{}\">{}</a>", slug(t.name), escape(t.name))).collect();
+        writeln!(html, "<p><b>{}</b> · {}</p>", escape(g.title), links.join(" · "))?;
+    }
+    html.push_str("</nav>\n");
+
+    for group in &mut groups {
+        writeln!(html, "<h2>{}</h2><p class=intro>{}</p>", escape(group.title), escape(group.intro))?;
+        for term in &mut group.terms {
+            writeln!(
+                html,
+                "<section class=term id=\"{}\"><h3>{}</h3><p>{}</p><p class=listen><b>Listen:</b> {}</p>\
+                 <p class=notes>Each plays {}.</p><div class=sounds>",
+                slug(term.name),
+                escape(term.name),
+                escape(term.means),
+                escape(term.listen),
+                describe(term.notes)
+            )?;
+            let mut sounds = std::mem::take(&mut term.sounds);
+            for sound in &mut sounds {
+                let mut samples = render(term, sound);
+                match_level(&mut samples, &term.view);
+                let base = format!("{}__{}", slug(term.name), slug(sound.label));
+                write_wav(Path::new(&format!("{OUT}/{base}.wav")), &samples, RATE as u32)?;
+                let png = format!("{OUT}/{base}.png");
+                match term.view {
+                    View::Spectrum => plot_spectrum(Path::new(&png), &samples, RATE)?,
+                    View::Wave => plot_waveform(Path::new(&png), &samples, RATE, 0.0, samples.len() as f32 / RATE)?,
+                }
+                writeln!(
+                    html,
+                    "<div class=sound><h4>{}</h4><audio controls preload=none src=\"glossary/{base}.wav\"></audio>\
+                     <pre><code>{}</code></pre><a href=\"glossary/{base}.png\"><img loading=lazy \
+                     src=\"glossary/{base}.png\" alt=\"{} of {}\"></a></div>",
+                    escape(sound.label),
+                    highlight(&sound.code),
+                    match term.view {
+                        View::Spectrum => "spectrum",
+                        View::Wave => "waveform",
+                    },
+                    escape(sound.label)
+                )?;
+                count += 1;
+            }
+            html.push_str("</div></section>\n");
+        }
+    }
+    html.push_str("</body></html>\n");
+    std::fs::write("out/glossary.html", html)?;
+    println!("wrote out/glossary.html ({count} sounds)");
+    Ok(())
+}
+
+const HEAD: &str = r#"<!doctype html>
+<html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<title>Sound Glossary</title>
+<style>
+:root { --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff; --line: #e4e4df; --code: #f3f3ef; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --fg: #ececea; --muted: #9a9a94; --card: #1f1f1e; --line: #33332f; --code: #262624; }
+  img { filter: invert(0.92) hue-rotate(180deg); }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 1200px; padding: 24px 16px 64px; background: var(--bg); color: var(--fg);
+       font: 15px/1.5 -apple-system, system-ui, sans-serif; }
+h1 { margin: 0 0 4px; font-size: 22px; }
+.sub, .intro, .notes { color: var(--muted); }
+.sub { margin: 0 0 16px; }
+nav { border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px; margin-bottom: 8px; }
+nav p { margin: 8px 0; }
+a { color: inherit; }
+h2 { margin: 36px 0 4px; font-size: 18px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.intro { margin: 0 0 16px; }
+.term { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+.term h3 { margin: 0 0 6px; font-size: 17px; }
+.term p { margin: 0 0 6px; max-width: 75ch; }
+.notes { font-size: 13px; }
+.sounds { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 14px; margin-top: 10px; }
+.sound h4 { margin: 0 0 6px; font-size: 14px; }
+audio { width: 100%; height: 36px; }
+pre { background: var(--code); border-radius: 6px; padding: 8px 10px; margin: 6px 0; overflow-x: auto; font-size: 12.5px; line-height: 1.45; }
+img { width: 100%; display: block; border-radius: 4px; }
+/* Snippet colors: functions, methods, numbers, types. */
+:root { --f: #0b5cad; --m: #7a3e9d; --n: #a85400; --t: #127a6a; }
+@media (prefers-color-scheme: dark) { :root { --f: #6cb2ff; --m: #d29bf0; --n: #f0a45d; --t: #5fd0bd; } }
+.f { color: var(--f); } .m { color: var(--m); } .n { color: var(--n); } .t { color: var(--t); }
+</style></head><body>
+<h1>Sound glossary</h1>
+<p class=sub>Words people use for sounds, each with sounds from this synth and the code that made them.
+Sounds under one word are matched in level, so you compare character, not volume: by average loudness
+for tone words, and by peak for shape and movement words, so both start equally loud.
+Regenerate with <code>cargo run --release --example glossary</code>. <a href="index.html">Gallery</a></p>
+"#;

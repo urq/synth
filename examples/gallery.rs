@@ -30,6 +30,10 @@ fn main() -> anyhow::Result<()> {
             .and_then(|p| p.strip_prefix(OUT).ok())
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // The glossary has its own page.
+        if section == "glossary" {
+            continue;
+        }
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         match path.extension().and_then(|e| e.to_str()) {
             Some("wav") => sections.entry(section).or_default().entry(stem).or_default().wav = Some(rel),
@@ -109,5 +113,5 @@ audio { width: 100%; height: 36px; margin-bottom: 8px; }
 img { width: 100%; display: block; border-radius: 4px; margin-top: 6px; }
 </style></head><body>
 <h1>Synth gallery</h1>
-<p class=sub>Everything in <code>out/</code>. Regenerate with <code>cargo run --example gallery</code>. Click a plot for full size.</p>
+<p class=sub>Everything in <code>out/</code>. Regenerate with <code>cargo run --example gallery</code>. Click a plot for full size. See also the <a href="glossary.html">sound glossary</a>.</p>
 "#;

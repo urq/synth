@@ -153,6 +153,18 @@ pub trait SignalExt: Signal + Sized {
         crate::filter::ladder(self, cutoff_hz, resonance)
     }
 
+    /// Slide toward each new value instead of jumping: on a frequency
+    /// signal like `note()`, that's glide (portamento). See [`crate::glide`].
+    fn glide(self, time_s: f32) -> crate::glide::Glided<Self> {
+        crate::glide::Glided { input: self, glide: crate::glide::Glide::new(time_s), started: false }
+    }
+
+    /// Bend through the soft clipper. Feeding it a loud signal (`.scale(8.0)`
+    /// first) is saturation, or drive. See [`crate::output::soft_clip`].
+    fn soft_clip(self) -> crate::output::SoftClip<Self> {
+        crate::output::SoftClip { input: self }
+    }
+
     /// Erase the concrete type, so differently-built signals can be stored
     /// side by side (in a `Vec`, or chosen at runtime from a patch file).
     fn boxed(self) -> Box<dyn Signal>
