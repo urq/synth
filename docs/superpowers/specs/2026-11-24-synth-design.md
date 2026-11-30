@@ -138,6 +138,7 @@ Agreed 2026-11-27, to pick from once v1 is done. Each is "just another signal", 
 1. **Small voice additions**
    - Pitch envelope (envelope → pitch): 808 kicks and toms, zaps, bass "drops".
    - High-pass and band-pass filters: hi-hats, risers, thin plucks; a band-pass pair as a formant ("vowel") filter.
+   - Bell (peaking) EQ, added 2026-11-29: boost or cut a band around a frequency, with gain and width; the same filter math as the above, used for gentle tone shaping and making room in a mix rather than for sound design. A natural companion to the high-pass and band-pass step.
    - Pulse-width modulation: Juno-style moving pads and strings.
    - Unison (several detuned oscillators per voice): the trance supersaw.
    - Oscillator sync: the 80s sync lead.
