@@ -41,12 +41,16 @@ pub struct Ctx {
     pub trigger: bool,
     /// How hard the note was played, 0.0 to 1.0.
     pub velocity: f32,
+    /// The music's tempo in beats per minute, for anything that keeps time
+    /// in note lengths (see [`crate::tempo`]).
+    pub tempo_bpm: f32,
 }
 
 impl Ctx {
-    /// A context at the given sample rate, playing A440, key not held.
+    /// A context at the given sample rate, playing A440, key not held, at
+    /// 120 BPM.
     pub fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, freq: 440.0, gate: false, trigger: false, velocity: 1.0 }
+        Self { sample_rate, freq: 440.0, gate: false, trigger: false, velocity: 1.0, tempo_bpm: 120.0 }
     }
 }
 

@@ -48,10 +48,11 @@ use serde::{Deserialize, Serialize};
 use crate::engine::Voice;
 use crate::env::{adsr, Adsr};
 use crate::filter::{ladder, Ladder};
-use crate::lfo::{lfo, Lfo, LfoShape};
+use crate::lfo::{lfo, Lfo, LfoShape, Rate};
 use crate::noise::{white_noise, WhiteNoise};
 use crate::osc::{osc, transpose, Osc, Waveform};
 use crate::signal::{note, Ctx, Knob, Signal, SignalExt};
+use crate::tempo::Division;
 
 /// Middle C: the pivot for keyboard tracking.
 const MIDDLE_C_HZ: f32 = 261.63;
@@ -138,6 +139,11 @@ pub struct EnvParams {
 pub struct LfoParams {
     pub shape: LfoShape,
     pub rate_hz: f32,
+    /// A note length such as "1/8" or "1/16t": cycle once per note at the
+    /// current tempo, instead of at `rate_hz`.
+    pub sync: Option<Division>,
+    /// Restart the cycle at every new note.
+    pub retrigger: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -250,9 +256,21 @@ impl Default for EnvParams {
     }
 }
 
+impl LfoParams {
+    fn build(&self) -> Lfo {
+        let rate = self.sync.map_or(Rate::Hz(self.rate_hz), Rate::Sync);
+        let l = lfo(self.shape, rate);
+        if self.retrigger {
+            l.retrigger()
+        } else {
+            l
+        }
+    }
+}
+
 impl Default for LfoParams {
     fn default() -> Self {
-        Self { shape: LfoShape::Sine, rate_hz: 5.0 }
+        Self { shape: LfoShape::Sine, rate_hz: 5.0, sync: None, retrigger: false }
     }
 }
 
@@ -362,7 +380,7 @@ impl Patch {
         let graph = MoogVoice {
             filter: ladder(mixer, cutoff.clone(), self.filter.resonance),
             filter_env: self.filter_env.build(),
-            lfo: lfo(self.lfo.shape, self.lfo.rate_hz),
+            lfo: self.lfo.build(),
             pitch_mod,
             cutoff,
             osc3_out,
@@ -448,6 +466,15 @@ mod tests {
     use crate::output::soft_clip;
     use crate::render::render_note;
     use crate::signal::Ctx;
+
+    #[test]
+    fn lfo_sync_parses() {
+        let p = Patch::from_toml("[lfo]\nsync = \"1/8t\"\nretrigger = true").unwrap();
+        assert_eq!(p.lfo.sync, Some("1/8t".parse().unwrap()));
+        assert!(p.lfo.retrigger);
+        let err = Patch::from_toml("[lfo]\nsync = \"1/7x\"").unwrap_err();
+        assert!(err.to_string().contains("1/7x"), "{err}");
+    }
 
     #[test]
     fn drive_section_parses_and_defaults_off() {

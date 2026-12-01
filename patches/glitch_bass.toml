@@ -1,0 +1,59 @@
+# The glitch bass, as built so far (step 2 of 7: distortion, tempo).
+#
+# The Reese (two detuned saws and a sub) through a resonant filter that an
+# LFO opens and closes once per eighth note, locked to the tempo. The
+# wavefolder after the filter is driven harder whenever the filter opens,
+# so each wobble doesn't just brighten, it growls.
+#
+# Try: cargo run --release --bin synth -- play patches/glitch_bass.toml --bpm 110
+# Things to change while it plays (hot-reload, and Tab to A/B):
+#   sync       "1/4" slow and heavy, "1/16" fast chatter, "1/8t" triplet roll
+#   retrigger  false: the wobble keeps running between notes instead of
+#              starting fresh on each one
+#   amount     [drive]: 1.5 smooth, 4 nasty
+
+voice_mode = "mono"
+glide_s = 0.04
+master_gain = 0.7
+
+[[oscs]]
+wave = "saw"
+octave = -1
+level = 1.0
+
+[[oscs]]
+wave = "saw"
+octave = -1
+detune_cents = 20
+level = 1.0
+
+[[oscs]]
+wave = "sine"
+octave = -2
+level = 0.4
+
+[filter]
+cutoff_hz = 450
+resonance = 0.55
+key_tracking = 0.3
+
+[amp_env]
+attack_s = 0.005
+decay_s = 0.0
+sustain = 1.0
+release_s = 0.12
+
+[lfo]
+shape = "sine"
+sync = "1/8t"          # one wobble per note length, at whatever --bpm says
+retrigger = true      # each new note starts its wobble from the top
+
+[modulation]
+source = "lfo"
+to_cutoff = 400       # the cutoff swings between about 50 and 850 Hz
+
+[drive]
+shape = "fold"
+amount = 2.5
+bits = 0
+downsample_hz = 0

@@ -53,6 +53,10 @@ enum Command {
         /// Without it, the first one found is used, if any.
         #[arg(long)]
         midi_in: Option<String>,
+        /// Tempo in beats per minute, for anything synced to note lengths
+        /// (e.g. an LFO with sync = "1/8").
+        #[arg(long, default_value_t = 120.0)]
+        bpm: f32,
     },
     /// Render a note, a chord, or a MIDI file through a patch to a WAV file.
     Render {
@@ -73,6 +77,10 @@ enum Command {
         /// Also write waveform and spectrum PNGs next to the WAV.
         #[arg(long)]
         plot: bool,
+        /// Tempo in beats per minute, for anything synced to note lengths
+        /// (e.g. an LFO with sync = "1/8").
+        #[arg(long, default_value_t = 120.0)]
+        bpm: f32,
     },
 }
 
@@ -87,14 +95,18 @@ fn main() -> anyhow::Result<()> {
                 midi_in.as_deref(),
             )
         }
-        Command::Play { patch: Some(path), upper: None, midi_in, .. } => {
+        Command::Play { patch: Some(path), upper: None, midi_in, bpm, .. } => {
             let patch = load_patch(&path)?;
             println!("Playing {} ({}).", path.display(), mode(&patch));
-            let title = file_name(&path);
+            let title = format!("{} · {bpm} BPM", file_name(&path));
             // `make` runs before the stream starts, so building every voice
             // (allocating) here stays off the audio thread.
             live::run(
-                move |rate| Engine::new(PreparedPatch::new(&patch), rate),
+                move |rate| {
+                    let mut engine = Engine::new(PreparedPatch::new(&patch), rate);
+                    engine.set_tempo(bpm);
+                    engine
+                },
                 Panel::Patches { files: vec![path], title },
                 midi_in.as_deref(),
             )
@@ -106,6 +118,7 @@ fn main() -> anyhow::Result<()> {
             lower_octave,
             upper_octave,
             midi_in,
+            bpm,
         } => {
             let split_key =
                 key_from_name(&split).with_context(|| format!("--split {split:?} isn't a note name like C4 or F#3"))?;
@@ -115,17 +128,19 @@ fn main() -> anyhow::Result<()> {
             println!("Split at {split}:");
             println!("  below: {} ({}{})", lower_path.display(), mode(&lower), shifted(lower_octave));
             println!("  {split} and up: {} ({}{})", upper_path.display(), mode(&upper), shifted(upper_octave));
-            let title = format!("{} | {split} | {}", file_name(&lower_path), file_name(&upper_path));
+            let title = format!("{} | {split} | {} · {bpm} BPM", file_name(&lower_path), file_name(&upper_path));
             live::run(
                 move |rate| {
                     let (lower, upper) = (PreparedPatch::new(&lower), PreparedPatch::new(&upper));
-                    Zones::split(lower, upper, split_key, lower_octave, upper_octave, rate)
+                    let mut zones = Zones::split(lower, upper, split_key, lower_octave, upper_octave, rate);
+                    zones.set_tempo(bpm);
+                    zones
                 },
                 Panel::Patches { files: vec![lower_path, upper_path], title },
                 midi_in.as_deref(),
             )
         }
-        Command::Render { patch, notes, midi, dur, out, plot } => {
+        Command::Render { patch, notes, midi, dur, out, plot, bpm } => {
             let patch = load_patch(&patch)?;
             let (events, what) = match (notes, midi) {
                 (Some(notes), _) => (chord_events(&notes, dur)?, notes),
@@ -141,7 +156,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 (None, None) => unreachable!("clap requires --notes or --midi"),
             };
-            render(&patch, &events, &what, &out, plot)
+            render(&patch, &events, &what, &out, plot, bpm)
         }
     }
 }
@@ -182,8 +197,9 @@ fn chord_events(notes: &str, hold: f32) -> anyhow::Result<Vec<TimedEvent>> {
 /// How long to keep rendering after the last event for releases to ring out.
 const TAIL_CAP_S: f32 = 10.0;
 
-fn render(patch: &Patch, events: &[TimedEvent], what: &str, out: &Path, plot: bool) -> anyhow::Result<()> {
+fn render(patch: &Patch, events: &[TimedEvent], what: &str, out: &Path, plot: bool, bpm: f32) -> anyhow::Result<()> {
     let mut engine = Engine::new(PreparedPatch::new(patch), RENDER_RATE as f32);
+    engine.set_tempo(bpm);
     let samples = render_events(&mut engine, events, TAIL_CAP_S);
 
     write_wav(out, &samples, RENDER_RATE)?;

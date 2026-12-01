@@ -106,6 +106,13 @@ impl Zones {
         soft_clip(self.zones.iter_mut().map(|z| z.engine.next_sample()).sum())
     }
 
+    /// Set the tempo in every zone.
+    pub fn set_tempo(&mut self, bpm: f32) {
+        for zone in &mut self.zones {
+            zone.engine.set_tempo(bpm);
+        }
+    }
+
     /// Give zone `zone` a new patch, returning whichever patch is no longer
     /// needed (the old one, or the new one if there's no such zone) so it
     /// can be dropped off the audio thread.
@@ -204,6 +211,13 @@ mod tests {
         let out: Vec<f32> = (0..24_000).map(|_| z.next_sample()).collect();
         assert!(out.iter().all(|x| x.abs() <= 1.0), "two full zones still fit in ±1");
         assert!(out.iter().any(|x| x.abs() > 0.1), "and make sound");
+    }
+
+    #[test]
+    fn tempo_reaches_every_zone() {
+        let mut z = split(0, 0);
+        z.set_tempo(100.0);
+        assert!(z.zones.iter().all(|zone| zone.engine.tempo() == 100.0));
     }
 
     #[test]

@@ -27,6 +27,7 @@ use synth::osc::{osc, saw, sine, square, transpose, triangle, Waveform};
 use synth::plot::{plot_spectrum, plot_waveform};
 use synth::render::write_wav;
 use synth::signal::{note, Ctx, Signal, SignalExt};
+use synth::tempo::div;
 
 const RATE: f32 = 48_000.0;
 const OUT: &str = "out/glossary";
@@ -882,7 +883,85 @@ fn groups() -> Vec<Group> {
                 ],
             },
         ],
-    }]
+    },
+    Group {
+        title: "Tempo and rhythm",
+        intro: "Words for sounds that keep time with the music: movement measured in note lengths instead of \
+                seconds, so it stays locked to the beat at any tempo. Everything here plays at 120 BPM, where \
+                a beat (a quarter note) lasts half a second.",
+        terms: vec![
+            Term {
+                name: "tempo-synced",
+                means: "An LFO (or gate, or delay) set to a note length like 1/8 instead of a rate in Hz, so it \
+                        moves in time with the music. Producers write the wobble rhythm this way: quarter notes \
+                        for a heavy lurch, sixteenths for chatter, triplets for a rolling swing.",
+                listen: "The same bass and filter wobble at four note lengths. Each plays for one bar (four beats): \
+                         4 wobbles on quarters, 8 on eighths, 16 on sixteenths, and 12 on eighth-note triplets.",
+                notes: &[("A1", 2.0)],
+                tail_s: 0.2,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "1/4: quarter notes",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(transpose(150.0, lfo(LfoShape::Sine, div(1, 4)).scale(1.5).offset(1.5)), 0.6)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))
+                    ),
+                    sound!(
+                        "1/8: eighth notes",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(transpose(150.0, lfo(LfoShape::Sine, div(1, 8)).scale(1.5).offset(1.5)), 0.6)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))
+                    ),
+                    sound!(
+                        "1/16: sixteenth notes",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(transpose(150.0, lfo(LfoShape::Sine, div(1, 16)).scale(1.5).offset(1.5)), 0.6)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))
+                    ),
+                    sound!(
+                        "1/8t: eighth-note triplets",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(transpose(150.0, lfo(LfoShape::Sine, div(1, 8).triplet()).scale(1.5).offset(1.5)), 0.6)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))
+                    ),
+                ],
+            },
+            Term {
+                name: "retrigger / key sync",
+                means: "Whether an LFO restarts its cycle at every new note. Free-running, it carries on through \
+                        the notes, so each note catches it somewhere different. Retriggered, every note starts its \
+                        movement from the top, so the wobble lines up with your playing.",
+                listen: "Four notes played slightly unevenly, with a quarter-note wobble. Free: the notes land at \
+                         random points in the wobble, so they all start differently. Retriggered: every note opens \
+                         the same way.",
+                notes: &[("A1", 0.7), ("A1", 0.45), ("C2", 0.85), ("A1", 0.6)],
+                tail_s: 0.2,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "free-running",
+                        saw(note())
+                            .ladder(transpose(150.0, lfo(LfoShape::Sine, div(1, 4)).scale(1.5).offset(1.5)), 0.6)
+                            .mul(adsr(0.005, 0.0, 1.0, 0.05)),
+                        Play::Each(0.9)
+                    ),
+                    sound!(
+                        "retriggered",
+                        saw(note())
+                            .ladder(transpose(150.0, lfo(LfoShape::Sine, div(1, 4)).retrigger().scale(1.5).offset(1.5)), 0.6)
+                            .mul(adsr(0.005, 0.0, 1.0, 0.05)),
+                        Play::Each(0.9)
+                    ),
+                ],
+            },
+        ],
+    }
+    ]
 }
 
 /// Lay out captured source text as a builder chain, one `.method(...)` per

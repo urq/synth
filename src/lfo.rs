@@ -42,6 +42,7 @@ use std::f32::consts::TAU;
 
 use crate::noise::{white_noise, WhiteNoise};
 use crate::signal::{Ctx, Signal};
+use crate::tempo::Division;
 
 /// The shape of the LFO's cycle. All run from −1 to +1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -57,11 +58,33 @@ pub enum LfoShape {
     SampleHold,
 }
 
+/// How fast an LFO cycles: a fixed rate, or once per note length at the
+/// current tempo (see [`crate::tempo`]). A plain number means Hz.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Rate {
+    Hz(f32),
+    Sync(Division),
+}
+
+impl From<f32> for Rate {
+    fn from(hz: f32) -> Self {
+        Rate::Hz(hz)
+    }
+}
+
+impl From<Division> for Rate {
+    fn from(d: Division) -> Self {
+        Rate::Sync(d)
+    }
+}
+
 /// A low-frequency oscillator. Output runs from −1 to +1; scale it for depth.
 #[derive(Debug, Clone)]
 pub struct Lfo {
     shape: LfoShape,
-    rate_hz: f32,
+    rate: Rate,
+    /// Whether each new note restarts the cycle (see [`Lfo::retrigger`]).
+    retrigger: bool,
     /// Position in the current cycle, in `[0, 1)`.
     phase: f32,
     /// The current sample-and-hold level.
@@ -69,17 +92,26 @@ pub struct Lfo {
     rng: WhiteNoise,
 }
 
-/// An LFO of the given shape, cycling `rate_hz` times a second.
-pub fn lfo(shape: LfoShape, rate_hz: f32) -> Lfo {
+/// An LFO of the given shape: `lfo(LfoShape::Sine, 5.0)` cycles 5 times a
+/// second; `lfo(LfoShape::Sine, div(1, 8))` once per eighth note.
+pub fn lfo(shape: LfoShape, rate: impl Into<Rate>) -> Lfo {
     let mut rng = white_noise(0x5eed);
     let held = rng.next(&Ctx::new(1.0));
-    Lfo { shape, rate_hz, phase: 0.0, held, rng }
+    Lfo { shape, rate: rate.into(), retrigger: false, phase: 0.0, held, rng }
 }
 
 impl Lfo {
+    /// Restart the cycle at every new note ("key sync"). Played live there's
+    /// no song clock to line a tempo-synced wobble up with, so this lines it
+    /// up with your playing instead: every note's wobble starts on the beat
+    /// you played it.
+    pub fn retrigger(self) -> Self {
+        Self { retrigger: true, ..self }
+    }
+
     /// Change speed. The phase carries on, so the output doesn't jump.
     pub fn set_rate(&mut self, rate_hz: f32) {
-        self.rate_hz = rate_hz;
+        self.rate = Rate::Hz(rate_hz);
     }
 
     pub fn set_shape(&mut self, shape: LfoShape) {
@@ -89,6 +121,10 @@ impl Lfo {
 
 impl Signal for Lfo {
     fn next(&mut self, ctx: &Ctx) -> f32 {
+        if self.retrigger && ctx.trigger {
+            self.phase = 0.0;
+            self.held = self.rng.next(ctx);
+        }
         let p = self.phase;
         let out = match self.shape {
             LfoShape::Sine => (TAU * p).sin(),
@@ -103,7 +139,11 @@ impl Signal for Lfo {
             }
             LfoShape::SampleHold => self.held,
         };
-        self.phase += self.rate_hz / ctx.sample_rate;
+        let hz = match self.rate {
+            Rate::Hz(hz) => hz,
+            Rate::Sync(d) => d.hz(ctx.tempo_bpm),
+        };
+        self.phase += hz / ctx.sample_rate;
         if self.phase >= 1.0 {
             self.phase -= self.phase.floor();
             // A new cycle: sample a fresh random level and hold it.
@@ -122,6 +162,34 @@ mod tests {
     const RATE: f32 = 48_000.0;
     const SHAPES: [LfoShape; 5] =
         [LfoShape::Sine, LfoShape::Triangle, LfoShape::Saw, LfoShape::Square, LfoShape::SampleHold];
+
+    #[test]
+    fn synced_lfo_follows_the_tempo() {
+        use crate::tempo::div;
+        for (bpm, cycles) in [(120.0, 4), (90.0, 3)] {
+            let ctx = Ctx { tempo_bpm: bpm, ..Ctx::new(RATE) };
+            let s = render(&mut lfo(LfoShape::Sine, div(1, 8)), &ctx, 1.0);
+            let n = zero_crossings(&s) as i32;
+            assert!((n - 2 * cycles).abs() <= 1, "eighths at {bpm} BPM: {cycles} cycles, got {n} crossings");
+        }
+    }
+
+    #[test]
+    fn retrigger_restarts_the_cycle_on_each_note() {
+        let mut l = lfo(LfoShape::Saw, 2.0).retrigger();
+        let mut ctx = Ctx::new(RATE);
+        let first = l.next(&ctx);
+        for _ in 0..12_345 {
+            l.next(&ctx);
+        }
+        ctx.trigger = true;
+        assert_eq!(l.next(&ctx), first, "a new note starts the LFO from the top");
+        let mut free = lfo(LfoShape::Saw, 2.0);
+        for _ in 0..12_346 {
+            free.next(&Ctx::new(RATE));
+        }
+        assert_ne!(free.next(&ctx), first, "without retrigger it runs on");
+    }
 
     #[test]
     fn lfo_rate_is_correct() {

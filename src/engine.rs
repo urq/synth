@@ -274,6 +274,20 @@ impl Engine {
         self.slots[0].ctx.sample_rate
     }
 
+    /// Set the tempo every voice keeps time by (see [`crate::tempo`]),
+    /// kept within 20–400 BPM: a zero or negative tempo would stop synced
+    /// LFOs or run them backwards.
+    pub fn set_tempo(&mut self, bpm: f32) {
+        let bpm = if bpm.is_finite() { bpm.clamp(20.0, 400.0) } else { 120.0 };
+        for slot in &mut self.slots {
+            slot.ctx.tempo_bpm = bpm;
+        }
+    }
+
+    pub fn tempo(&self) -> f32 {
+        self.slots[0].ctx.tempo_bpm
+    }
+
     /// True when nothing is held and every release has finished.
     pub fn is_silent(&self) -> bool {
         self.slots.iter().all(|s| s.key.is_none()) && self.patch.voices.iter().all(Voice::is_idle)
@@ -319,9 +333,9 @@ impl Engine {
         };
 
         let old = std::mem::replace(&mut self.patch, patch);
-        let rate = self.sample_rate();
+        let (rate, tempo_bpm) = (self.sample_rate(), self.tempo());
         for s in &mut self.slots {
-            *s = Slot { key: None, started: 0, ctx: Ctx::new(rate) };
+            *s = Slot { key: None, started: 0, ctx: Ctx { tempo_bpm, ..Ctx::new(rate) } };
         }
         self.held.clear();
         self.glide = Glide::new(self.patch.glide_s);
@@ -360,6 +374,18 @@ mod tests {
 
     fn on(key: u8) -> NoteEvent {
         On { key, velocity: 1.0 }
+    }
+
+    #[test]
+    fn tempo_reaches_every_voice_and_survives_a_swap() {
+        let mut e = engine(&sine_patch());
+        e.set_tempo(95.0);
+        assert!(e.slots.iter().all(|s| s.ctx.tempo_bpm == 95.0));
+        e.handle(on(60));
+        e.swap_patch(PreparedPatch::new(&sine_patch()));
+        assert!(e.slots.iter().all(|s| s.ctx.tempo_bpm == 95.0), "a patch reload keeps the tempo");
+        e.set_tempo(-5.0);
+        assert_eq!(e.tempo(), 20.0, "nonsense tempos are pulled into range");
     }
 
     #[test]

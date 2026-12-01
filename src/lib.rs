@@ -18,4 +18,5 @@ pub mod patch;
 pub mod plot;
 pub mod render;
 pub mod signal;
+pub mod tempo;
 pub mod zones;
