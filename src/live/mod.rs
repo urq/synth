@@ -29,6 +29,7 @@ use crate::engine::PreparedPatch;
 use crate::live::audio::{start_audio, AudioSource, Command};
 use crate::live::keys::KeyTracker;
 use crate::live::record::Deck;
+use crate::live::reload::Versions;
 use crate::live::scope::Scope;
 use crate::live::spectrum::{Spectrum, FFT_SIZE};
 use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPES, LFO_TARGETS, WAVES};
@@ -97,6 +98,20 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
     };
     // Whether the last save failed to parse, to flag it in the title.
     let mut patch_error = false;
+    // Each zone's current and previous version, for Tab's A/B compare, and
+    // which zone Tab acts on: the one saved most recently.
+    let mut versions = match &panel {
+        Panel::Patches { files, .. } => files
+            .iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(f)?;
+                Ok(Versions::new(reload::load_patch(&text).map_err(anyhow::Error::msg)?))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        Panel::Playground(_) => Vec::new(),
+    };
+    let mut ab_zone = 0;
+    let mut tab_was_down = false;
     let mut scope = Scope::new(sample_rate);
     let mut analyzer = Spectrum::new(SPECTRUM_W);
 
@@ -113,6 +128,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
         Panel::Patches { files, .. } => {
             let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
             println!("Edit and save {} to hear the change.", names.join(" or "));
+            println!("Tab: A/B compare with the version from before your last save.");
         }
     }
 
@@ -144,6 +160,8 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
                 match loaded {
                     Ok(patch) => {
                         let _ = to_audio.push(Command::Patch { zone, patch: PreparedPatch::new(&patch) });
+                        versions[zone].loaded(patch);
+                        ab_zone = zone;
                         println!("reloaded {}", path.display());
                         patch_error = false;
                     }
@@ -158,6 +176,22 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
         while retired.pop().is_ok() {}
 
         // R starts or stops recording on the press, not while held.
+        // Tab swaps to the other remembered version of the last-saved patch.
+        let tab_down = down.contains(&Key::Tab);
+        if tab_down
+            && !tab_was_down
+            && let Some(v) = versions.get_mut(ab_zone)
+        {
+            match v.toggle() {
+                Some(patch) => {
+                    let _ = to_audio.push(Command::Patch { zone: ab_zone, patch: PreparedPatch::new(patch) });
+                    println!("A/B: {}", if v.showing_previous() { "previous version" } else { "latest version" });
+                }
+                None => println!("A/B: nothing to compare yet; save the patch file once first."),
+            }
+        }
+        tab_was_down = tab_down;
+
         let r_down = down.contains(&Key::R);
         let toggled = if r_down && !r_was_down { deck.toggle() } else { Ok(()) };
         r_was_down = r_down;
@@ -174,7 +208,13 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
                 title(&keys, controls)
             }
             Panel::Patches { title, .. } => {
-                let flag = if patch_error { " · PATCH ERROR (see terminal)" } else { "" };
+                let flag = if patch_error {
+                    " · PATCH ERROR (see terminal)"
+                } else if versions.get(ab_zone).is_some_and(Versions::showing_previous) {
+                    " · PREVIOUS VERSION (Tab)"
+                } else {
+                    ""
+                };
                 format!("synth — {title} · octave {} (A = C{}){flag}", keys.octave(), keys.octave())
             }
         };
