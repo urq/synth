@@ -18,6 +18,7 @@ use synth::midi::load_midi;
 use synth::patch::{Patch, VoiceMode};
 use synth::plot::{plot_spectrum, plot_waveform};
 use synth::render::{render_events, write_wav, TimedEvent};
+use synth::zones::Zones;
 
 const RENDER_RATE: u32 = 48_000;
 
@@ -31,10 +32,23 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Play live from the computer keyboard: a patch file if given,
-    /// otherwise the playground voice.
+    /// otherwise the playground voice. With --upper, a split: the patch
+    /// plays below the split key and the --upper patch from it upward.
     Play {
         /// A patch file (TOML), e.g. patches/bass.toml.
         patch: Option<PathBuf>,
+        /// Split the keyboard: this patch plays from the split key up.
+        #[arg(long, requires = "patch")]
+        upper: Option<PathBuf>,
+        /// Where the split falls; the key itself starts the upper patch.
+        #[arg(long, default_value = "C4", requires = "upper")]
+        split: String,
+        /// Shift the lower patch by this many octaves, e.g. -1.
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true, requires = "upper")]
+        lower_octave: i8,
+        /// Shift the upper patch by this many octaves, e.g. 1.
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true, requires = "upper")]
+        upper_octave: i8,
         /// Which MIDI input to play from: part of its name, e.g. "C2MIDI".
         /// Without it, the first one found is used, if any.
         #[arg(long)]
@@ -64,7 +78,7 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::Play { patch: None, midi_in } => {
+        Command::Play { patch: None, midi_in, .. } => {
             let controls = Arc::new(Controls::default());
             let for_voice = controls.clone();
             live::run(
@@ -73,16 +87,43 @@ fn main() -> anyhow::Result<()> {
                 midi_in.as_deref(),
             )
         }
-        Command::Play { patch: Some(path), midi_in } => {
+        Command::Play { patch: Some(path), upper: None, midi_in, .. } => {
             let patch = load_patch(&path)?;
-            let mode = match patch.voice_mode {
-                VoiceMode::Poly => format!("poly, up to {MAX_VOICES} notes at once"),
-                VoiceMode::Mono => "mono: one note, legato with glide".into(),
-            };
-            println!("Playing {} ({mode}).", path.display());
+            println!("Playing {} ({}).", path.display(), mode(&patch));
+            let title = file_name(&path);
             // `make` runs before the stream starts, so building every voice
             // (allocating) here stays off the audio thread.
-            live::run(move |rate| Engine::new(PreparedPatch::new(&patch), rate), Panel::Patch(path), midi_in.as_deref())
+            live::run(
+                move |rate| Engine::new(PreparedPatch::new(&patch), rate),
+                Panel::Patches { files: vec![path], title },
+                midi_in.as_deref(),
+            )
+        }
+        Command::Play {
+            patch: Some(lower_path),
+            upper: Some(upper_path),
+            split,
+            lower_octave,
+            upper_octave,
+            midi_in,
+        } => {
+            let split_key =
+                key_from_name(&split).with_context(|| format!("--split {split:?} isn't a note name like C4 or F#3"))?;
+            let (lower, upper) = (load_patch(&lower_path)?, load_patch(&upper_path)?);
+            let shifted =
+                |octave: i8| if octave == 0 { String::new() } else { format!(", shifted {octave:+} octave(s)") };
+            println!("Split at {split}:");
+            println!("  below: {} ({}{})", lower_path.display(), mode(&lower), shifted(lower_octave));
+            println!("  {split} and up: {} ({}{})", upper_path.display(), mode(&upper), shifted(upper_octave));
+            let title = format!("{} | {split} | {}", file_name(&lower_path), file_name(&upper_path));
+            live::run(
+                move |rate| {
+                    let (lower, upper) = (PreparedPatch::new(&lower), PreparedPatch::new(&upper));
+                    Zones::split(lower, upper, split_key, lower_octave, upper_octave, rate)
+                },
+                Panel::Patches { files: vec![lower_path, upper_path], title },
+                midi_in.as_deref(),
+            )
         }
         Command::Render { patch, notes, midi, dur, out, plot } => {
             let patch = load_patch(&patch)?;
@@ -103,6 +144,18 @@ fn main() -> anyhow::Result<()> {
             render(&patch, &events, &what, &out, plot)
         }
     }
+}
+
+/// How a patch plays, for the startup message.
+fn mode(patch: &Patch) -> String {
+    match patch.voice_mode {
+        VoiceMode::Poly => format!("poly, up to {MAX_VOICES} notes at once"),
+        VoiceMode::Mono => "mono: one note, legato with glide".into(),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 fn load_patch(path: &Path) -> anyhow::Result<Patch> {

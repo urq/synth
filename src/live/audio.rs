@@ -25,6 +25,7 @@ use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 use crate::engine::{Engine, PreparedPatch};
 use crate::event::NoteEvent;
 use crate::live::record::Tap;
+use crate::zones::Zones;
 
 /// Frames per batch we ask the sound card for: ~5.3 ms at 48 kHz.
 const BUFFER_FRAMES: u32 = 256;
@@ -33,11 +34,19 @@ const BUFFER_FRAMES: u32 = 256;
 /// Long enough that the swap can't click, short enough not to hear as a gap.
 const DUCK_S: f32 = 0.005;
 
+/// The most zones (see [`crate::zones`]) a patch reload can target: one
+/// waiting-patch slot each.
+const MAX_ZONES: usize = 4;
+
 /// What the main thread can tell the audio thread.
 pub enum Command {
     Note(NoteEvent),
-    /// Switch to this patch (already built, so no allocating on arrival).
-    Patch(PreparedPatch),
+    /// Switch zone `zone` to this patch (already built, so no allocating on
+    /// arrival). Zone 0 is the only zone when playing a single patch.
+    Patch {
+        zone: usize,
+        patch: PreparedPatch,
+    },
 }
 
 /// Anything that can play notes in real time.
@@ -45,10 +54,10 @@ pub trait AudioSource: Send + 'static {
     fn handle(&mut self, ev: NoteEvent);
     fn next_sample(&mut self) -> f32;
 
-    /// Switch to a new patch, handing back whichever patch is no longer
-    /// needed so the caller can send it off to be dropped. Sources that
-    /// don't play patches hand back the new one, unused.
-    fn swap_patch(&mut self, patch: PreparedPatch) -> Option<PreparedPatch> {
+    /// Switch zone `zone` to a new patch, handing back whichever patch is
+    /// no longer needed so the caller can send it off to be dropped. Sources
+    /// that don't play patches hand back the new one, unused.
+    fn swap_patch(&mut self, _zone: usize, patch: PreparedPatch) -> Option<PreparedPatch> {
         Some(patch)
     }
 }
@@ -65,8 +74,24 @@ impl AudioSource for Engine {
         Engine::next_sample(self)
     }
 
-    fn swap_patch(&mut self, patch: PreparedPatch) -> Option<PreparedPatch> {
-        Some(Engine::swap_patch(self, patch))
+    /// A lone engine is zone 0.
+    fn swap_patch(&mut self, zone: usize, patch: PreparedPatch) -> Option<PreparedPatch> {
+        Some(if zone == 0 { Engine::swap_patch(self, patch) } else { patch })
+    }
+}
+
+/// Splits and layers play live the same way: each zone is an engine.
+impl AudioSource for Zones {
+    fn handle(&mut self, ev: NoteEvent) {
+        Zones::handle(self, ev);
+    }
+
+    fn next_sample(&mut self) -> f32 {
+        Zones::next_sample(self)
+    }
+
+    fn swap_patch(&mut self, zone: usize, patch: PreparedPatch) -> Option<PreparedPatch> {
+        Zones::swap_patch(self, zone, patch)
     }
 }
 
@@ -85,7 +110,9 @@ struct Callback<A> {
     scope: rtrb::Producer<f32>,
     retired: rtrb::Producer<PreparedPatch>,
     record: Tap,
-    pending: Option<PreparedPatch>,
+    /// Patches waiting for the next swap, one slot per zone, so saving two
+    /// patch files at once doesn't lose either.
+    pending: [Option<PreparedPatch>; MAX_ZONES],
     /// Output level, 0..1: 1 except around a swap.
     gain: f32,
     /// How much `gain` moves per sample while fading.
@@ -103,7 +130,8 @@ impl<A: AudioSource> Callback<A> {
         sample_rate: f32,
     ) -> Self {
         let duck_step = 1.0 / (DUCK_S * sample_rate);
-        Self { source, commands, midi, scope, retired, record, pending: None, gain: 1.0, duck_step }
+        let pending = std::array::from_fn(|_| None);
+        Self { source, commands, midi, scope, retired, record, pending, gain: 1.0, duck_step }
     }
 
     /// Send a patch we're done with to the main thread to be dropped.
@@ -121,25 +149,32 @@ impl<A: AudioSource> Callback<A> {
         while let Ok(command) = self.commands.pop() {
             match command {
                 Command::Note(ev) => self.source.handle(ev),
-                // A newer patch replaces one still waiting for its swap.
-                Command::Patch(patch) => {
-                    if let Some(stale) = self.pending.replace(patch) {
-                        self.retire(stale);
+                // A newer patch replaces one still waiting for the same zone.
+                Command::Patch { zone, patch } => match self.pending.get_mut(zone) {
+                    Some(slot) => {
+                        if let Some(stale) = slot.replace(patch) {
+                            self.retire(stale);
+                        }
                     }
-                }
+                    None => self.retire(patch),
+                },
             }
         }
         while let Ok(ev) = self.midi.pop() {
             self.source.handle(ev);
         }
         for frame in data.chunks_mut(channels) {
-            if self.pending.is_some() {
+            if self.pending.iter().any(Option::is_some) {
                 self.gain -= self.duck_step;
                 if self.gain <= 0.0 {
                     self.gain = 0.0;
-                    let patch = self.pending.take().expect("checked above");
-                    if let Some(done) = self.source.swap_patch(patch) {
-                        self.retire(done);
+                    // Every waiting patch swaps in the same silence.
+                    for zone in 0..MAX_ZONES {
+                        if let Some(patch) = self.pending[zone].take()
+                            && let Some(done) = self.source.swap_patch(zone, patch)
+                        {
+                            self.retire(done);
+                        }
                     }
                 }
             } else {
@@ -227,7 +262,7 @@ mod tests {
         to_audio.push(Command::Note(NoteEvent::On { key: 69, velocity: 1.0 })).unwrap();
         let mut out = vec![0.0f32; 9600];
         callback.fill(&mut out[..4800], 1);
-        to_audio.push(Command::Patch(PreparedPatch::new(&sine))).unwrap();
+        to_audio.push(Command::Patch { zone: 0, patch: PreparedPatch::new(&sine) }).unwrap();
         callback.fill(&mut out[4800..], 1);
 
         // A 440 Hz sine at this level moves at most ~0.025 per sample; an

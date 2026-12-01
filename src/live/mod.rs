@@ -63,9 +63,11 @@ pub enum Panel {
     /// The playground voice: the window writes `Controls` (waveform buttons,
     /// 1–5, B, arrows, ...) and the voice reads them.
     Playground(Arc<Controls>),
-    /// A patch file. Its sound is set by the file, so the window shows only
-    /// the piano, and watches the file to reload it when it's saved.
-    Patch(PathBuf),
+    /// Patch files, one per zone (just one unless it's a split). Their sound
+    /// is set by the files, so the window shows only the piano, and watches
+    /// each file to reload it into its zone when it's saved. `title`
+    /// describes the setup for the title bar.
+    Patches { files: Vec<PathBuf>, title: String },
 }
 
 /// Open the window and play `make`'s source from the computer keyboard, and
@@ -88,9 +90,10 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
     let (_stream, sample_rate) = start_audio(make, from_main, to_audio_midi, to_scope, to_main, tap)?;
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
+    // One watcher per patch file, in zone order.
     let changes = match &panel {
-        Panel::Patch(path) => Some(reload::watch(path)?),
-        Panel::Playground(_) => None,
+        Panel::Patches { files, .. } => files.iter().map(|f| reload::watch(f)).collect::<anyhow::Result<Vec<_>>>()?,
+        Panel::Playground(_) => Vec::new(),
     };
     // Whether the last save failed to parse, to flag it in the title.
     let mut patch_error = false;
@@ -107,7 +110,10 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
     println!("Spectrum: 20 Hz – 20 kHz left to right, grid lines at 100 Hz, 1 kHz, 10 kHz and every 20 dB.");
     match &panel {
         Panel::Playground(_) => print_playground_help(),
-        Panel::Patch(path) => println!("Edit and save {} to hear the change.", path.display()),
+        Panel::Patches { files, .. } => {
+            let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+            println!("Edit and save {} to hear the change.", names.join(" or "));
+        }
     }
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
@@ -125,21 +131,26 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
             let _ = to_audio.push(Command::Note(ev));
         }
 
-        // The patch file was saved: parse it here, build its voices here
-        // (allocating, so not on the audio thread), and send them over.
-        if let (Panel::Patch(path), Some(changes)) = (&panel, &changes)
-            && changes.try_recv().is_ok()
-        {
-            let loaded = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| reload::load_patch(&t));
-            match loaded {
-                Ok(patch) => {
-                    let _ = to_audio.push(Command::Patch(PreparedPatch::new(&patch)));
-                    println!("reloaded {}", path.display());
-                    patch_error = false;
+        // A patch file was saved: parse it here, build its voices here
+        // (allocating, so not on the audio thread), and send them over for
+        // its zone.
+        if let Panel::Patches { files, .. } = &panel {
+            for (zone, (path, changes)) in files.iter().zip(&changes).enumerate() {
+                if changes.try_recv().is_err() {
+                    continue;
                 }
-                Err(e) => {
-                    eprintln!("{} not reloaded, still playing the last good version:\n{e}", path.display());
-                    patch_error = true;
+                let loaded =
+                    std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| reload::load_patch(&t));
+                match loaded {
+                    Ok(patch) => {
+                        let _ = to_audio.push(Command::Patch { zone, patch: PreparedPatch::new(&patch) });
+                        println!("reloaded {}", path.display());
+                        patch_error = false;
+                    }
+                    Err(e) => {
+                        eprintln!("{} not reloaded, still playing the last good version:\n{e}", path.display());
+                        patch_error = true;
+                    }
                 }
             }
         }
@@ -162,10 +173,9 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
                 draw_buttons(&mut pixels, controls.wave.load(Ordering::Relaxed));
                 title(&keys, controls)
             }
-            Panel::Patch(path) => {
-                let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
+            Panel::Patches { title, .. } => {
                 let flag = if patch_error { " · PATCH ERROR (see terminal)" } else { "" };
-                format!("synth — {name} · octave {} (A = C{}){flag}", keys.octave(), keys.octave())
+                format!("synth — {title} · octave {} (A = C{}){flag}", keys.octave(), keys.octave())
             }
         };
         window.set_title(&format!("{}{status}", if deck.is_recording() { "● REC · " } else { "" }));
