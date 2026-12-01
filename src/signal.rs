@@ -165,6 +165,27 @@ pub trait SignalExt: Signal + Sized {
         crate::output::SoftClip { input: self }
     }
 
+    /// Chop everything past ±1 flat. See [`crate::distort`].
+    fn hard_clip(self) -> crate::distort::HardClip<Self> {
+        crate::distort::HardClip { input: self }
+    }
+
+    /// Fold everything past ±1 back inward. See [`crate::distort`].
+    fn fold(self) -> crate::distort::Fold<Self> {
+        crate::distort::Fold { input: self }
+    }
+
+    /// Allow only 2^bits loudness steps. See [`crate::distort`].
+    fn bitcrush(self, bits: u32) -> crate::distort::Bitcrush<Self> {
+        crate::distort::Bitcrush { input: self, bits }
+    }
+
+    /// Take a new value only `rate_hz` times a second, holding it between.
+    /// See [`crate::distort`].
+    fn downsample(self, rate_hz: f32) -> crate::distort::Downsample<Self> {
+        crate::distort::Downsample { input: self, rate_hz, phase: 0.0, held: 0.0 }
+    }
+
     /// Erase the concrete type, so differently-built signals can be stored
     /// side by side (in a `Vec`, or chosen at runtime from a patch file).
     fn boxed(self) -> Box<dyn Signal>

@@ -1,0 +1,58 @@
+# A Reese bass: the starting point for the glitch bass we're building.
+#
+# Two saws a fifth of a semitone apart drift in and out of step, so the
+# bass slowly churns and phases on its own: that motion is the "Reese",
+# named after the Kevin "Reese" Saunderson record that made it famous.
+# A sine an octave down adds weight, the filter keeps it dark, and soft
+# drive after the filter gives it grit.
+#
+# Try: cargo run --release --bin synth -- play patches/reese.toml
+# Then change [drive] while it plays (hot-reload picks it up on save):
+#   shape = "hard"            fuzzier, buzzier
+#   shape = "fold", amount 3  the growl; try 6 and 12, it changes character
+#   bits = 6                  crunchy; 3 is wrecked
+#   downsample_hz = 4000      metallic, video-game grit
+
+voice_mode = "mono"
+glide_s = 0.05
+master_gain = 0.7
+
+[[oscs]]
+wave = "saw"
+octave = -1
+level = 1.0
+
+[[oscs]]
+wave = "saw"
+octave = -1
+detune_cents = 20     # the churn: one slow phase sweep every second or two
+level = 1.0
+
+[[oscs]]
+wave = "sine"
+octave = -2           # sub weight
+level = 0.4
+
+[filter]
+cutoff_hz = 600
+resonance = 0.2
+key_tracking = 0.3
+env_amount_hz = 500   # a little bite at the start of each note
+
+[filter_env]
+attack_s = 0.003
+decay_s = 0.25
+sustain = 0.0
+release_s = 0.15
+
+[amp_env]
+attack_s = 0.005
+decay_s = 0.0
+sustain = 1.0
+release_s = 0.15
+
+[drive]               # stages run in this order, each stacking on the last
+shape = "soft"        # off, soft, hard or fold
+amount = 3.0          # gain into the shaper: 1 barely touches it, 20 is wrecked
+bits = 0              # bit depth 1-16 for crunch; 0 = off
+downsample_hz = 0     # a lower sample rate for metallic grit, e.g. 4000; 0 = off

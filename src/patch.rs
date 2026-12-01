@@ -17,6 +17,7 @@
 //! | Filter contour   | `[filter_env]`                          | [`adsr`]            |
 //! | Loudness contour | `[amp_env]`                             | [`adsr`]            |
 //! | Modulation       | `[modulation]`: `source` (LFO, osc 3, or noise) into `to_pitch` and/or `to_cutoff`; `[lfo]` | [`lfo`] |
+//! | *(not on a Minimoog)* | `[drive]`: `shape` (off, soft, hard, fold), `amount`, `bits`, `downsample_hz`, between filter and amplifier | [`crate::distort`] |
 //! | Output           | `master_gain`                           | soft clip           |
 //!
 //! A few Minimoog ideas worth knowing:
@@ -70,6 +71,7 @@ pub struct Patch {
     pub amp_env: EnvParams,
     pub lfo: LfoParams,
     pub modulation: ModParams,
+    pub drive: DriveParams,
     /// How much playing harder opens the filter envelope, 0 to 1.
     pub velocity_to_filter: f32,
     /// Output level before the soft clipper.
@@ -174,9 +176,59 @@ impl Default for Patch {
             amp_env: EnvParams::default(),
             lfo: LfoParams::default(),
             modulation: ModParams::default(),
+            drive: DriveParams::default(),
             velocity_to_filter: 0.0,
             master_gain: 0.8,
         }
+    }
+}
+
+/// Distortion after the filter: first a waveshaper (pushed by `amount`),
+/// then optionally fewer bits and a lower sample rate. See [`crate::distort`].
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DriveParams {
+    pub shape: DriveShape,
+    /// Gain into the shaper: 1 barely touches it, 4 is gritty, 20 is wrecked.
+    pub amount: f32,
+    /// Bit depth, 1–16; 0 leaves it alone.
+    pub bits: u32,
+    /// Lower sample rate in Hz; 0 leaves it alone.
+    pub downsample_hz: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveShape {
+    Off,
+    Soft,
+    Hard,
+    Fold,
+}
+
+impl DriveParams {
+    /// Put the drive stages that are switched on after `input`, in order:
+    /// shaper, then bitcrush, then downsample.
+    fn apply(&self, input: Box<dyn Signal>) -> Box<dyn Signal> {
+        let a = self.amount;
+        let shaped = match self.shape {
+            DriveShape::Off => input,
+            DriveShape::Soft => input.scale(a).soft_clip().boxed(),
+            DriveShape::Hard => input.scale(a).hard_clip().boxed(),
+            DriveShape::Fold => input.scale(a).fold().boxed(),
+        };
+        let crushed = if self.bits > 0 { shaped.bitcrush(self.bits).boxed() } else { shaped };
+        if self.downsample_hz > 0.0 {
+            crushed.downsample(self.downsample_hz).boxed()
+        } else {
+            crushed
+        }
+    }
+}
+
+impl Default for DriveParams {
+    fn default() -> Self {
+        Self { shape: DriveShape::Off, amount: 1.0, bits: 0, downsample_hz: 0.0 }
     }
 }
 
@@ -269,6 +321,11 @@ impl Patch {
         self.lfo.rate_hz = self.lfo.rate_hz.clamp(0.01, 50.0);
         self.modulation.to_pitch = self.modulation.to_pitch.clamp(-2.0, 2.0);
         self.modulation.to_cutoff = self.modulation.to_cutoff.clamp(-20_000.0, 20_000.0);
+        self.drive.amount = self.drive.amount.clamp(0.0, 50.0);
+        self.drive.bits = self.drive.bits.min(16);
+        if self.drive.downsample_hz != 0.0 {
+            self.drive.downsample_hz = self.drive.downsample_hz.clamp(100.0, 48_000.0);
+        }
         self.velocity_to_filter = self.velocity_to_filter.clamp(0.0, 1.0);
         self.master_gain = self.master_gain.clamp(0.0, 2.0);
         self
@@ -314,7 +371,7 @@ impl Patch {
             modulation: self.modulation.clone(),
             velocity_to_filter: self.velocity_to_filter,
         };
-        Voice::new(graph.boxed(), self.amp_env.build())
+        Voice::new(self.drive.apply(graph.boxed()), self.amp_env.build())
     }
 }
 
@@ -391,6 +448,45 @@ mod tests {
     use crate::output::soft_clip;
     use crate::render::render_note;
     use crate::signal::Ctx;
+
+    #[test]
+    fn drive_section_parses_and_defaults_off() {
+        let p = Patch::from_toml("[drive]\nshape = \"fold\"\namount = 4\nbits = 6\ndownsample_hz = 8000").unwrap();
+        assert_eq!(p.drive, DriveParams { shape: DriveShape::Fold, amount: 4.0, bits: 6, downsample_hz: 8000.0 });
+        let d = Patch::default().drive;
+        assert_eq!((d.shape, d.bits, d.downsample_hz), (DriveShape::Off, 0, 0.0), "existing patches sound the same");
+    }
+
+    #[test]
+    fn drive_adds_harmonics() {
+        use crate::plot::spectrum_db;
+        let sine = |drive: &str| {
+            let toml = format!("[[oscs]]\nwave = \"sine\"\n[filter]\ncutoff_hz = 20000\n{drive}");
+            let mut voice = Patch::from_toml(&toml).unwrap().clamped().build_voice();
+            render_note(&mut voice, Ctx { freq: 200.0, ..Ctx::new(48_000.0) }, 1.0, 0.0)
+        };
+        let third = |s: &[f32]| {
+            spectrum_db(s, 48_000.0)
+                .into_iter()
+                .filter(|(f, _)| (f - 600.0).abs() < 5.0)
+                .map(|(_, db)| db)
+                .fold(-200.0, f32::max)
+        };
+        let clean = third(&sine(""));
+        let driven = third(&sine("[drive]\nshape = \"soft\"\namount = 8"));
+        assert!(driven > clean + 30.0, "3rd harmonic: clean {clean:.0} dB, driven {driven:.0} dB");
+    }
+
+    #[test]
+    fn extreme_drive_is_clamped_and_safe() {
+        let p = Patch::from_toml("[drive]\nshape = \"hard\"\namount = 1e6\nbits = 99\ndownsample_hz = 1e9")
+            .unwrap()
+            .clamped();
+        assert!(p.drive.amount <= 50.0 && p.drive.bits <= 16 && p.drive.downsample_hz <= 48_000.0);
+        let mut voice = p.build_voice();
+        let out = render_note(&mut voice, Ctx { freq: 110.0, ..Ctx::new(48_000.0) }, 0.5, 0.2);
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+    }
 
     #[test]
     fn partial_toml_uses_defaults() {

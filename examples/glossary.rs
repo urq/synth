@@ -723,23 +723,6 @@ fn groups() -> Vec<Group> {
                 ],
             },
             Term {
-                name: "saturated / driven",
-                means: "Pushed hard into something that rounds off its peaks, like an overdriven amp or tape. Adds \
-                        harmonics, so the sound gets thicker, brighter and more aggressive.",
-                listen: "The same dark saw, clean and then turned up 8 times into the soft clipper. The driven one \
-                         is brighter even though the filter didn't move: clipping made new harmonics.",
-                notes: &[("A2", 2.0)],
-                tail_s: 0.3,
-                view: View::Spectrum,
-                sounds: vec![
-                    sound!("clean", saw(note()).ladder(500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
-                    sound!(
-                        "driven: ×8 into the soft clipper",
-                        saw(note()).ladder(500.0, 0.0).scale(8.0).soft_clip().mul(adsr(0.01, 0.0, 1.0, 0.3))
-                    ),
-                ],
-            },
-            Term {
                 name: "aliasing / digital",
                 means: "Harmonics too high for the sample rate fold back down as ghost tones that don't belong to \
                         the note: a glassy, metallic, 'cheap digital' sound. Sometimes avoided, sometimes used on \
@@ -778,6 +761,124 @@ fn groups() -> Vec<Group> {
                         "tone + hiss",
                         saw(note()).ladder(1500.0, 0.0).mix(white_noise(3), 0.1).mul(adsr(0.01, 0.0, 1.0, 0.3))
                     ),
+                ],
+            },
+        ],
+    },
+    Group {
+        title: "Distortion and lo-fi",
+        intro: "Words for dirt added on purpose: bending the waveform so it gains new harmonics, or making it \
+                coarse. These are the first ingredients of the glitch bass we're building.",
+        terms: vec![
+            Term {
+                name: "Reese",
+                means: "Two saws slightly out of tune with each other, played low, so the bass slowly churns and \
+                        phases on its own. Named after a 1988 Kevin 'Reese' Saunderson record; now the base of \
+                        most drum & bass and glitch basses.",
+                listen: "Two saws 20 cents apart, filtered dark. Listen for the slow sweeping motion, one every \
+                         second or two, with no LFO or envelope causing it: it's just the two pitches drifting.",
+                notes: &[("A1", 4.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![sound!(
+                    "two saws, 20 cents apart",
+                    saw(note()).mix(saw(note().scale(1.0116)), 0.5).ladder(700.0, 0.2).mul(adsr(0.01, 0.0, 1.0, 0.3))
+                )],
+            },
+            Term {
+                name: "saturated / driven",
+                means: "Pushed hard into something that rounds off its peaks, like an overdriven amp or tape. Adds \
+                        harmonics, so the sound gets thicker, brighter and more aggressive.",
+                listen: "The same dark saw, clean and then turned up 8 times into the soft clipper. The driven one \
+                         is brighter even though the filter didn't move: clipping made new harmonics.",
+                notes: &[("A2", 2.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("clean", saw(note()).ladder(500.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!(
+                        "driven: ×8 into the soft clipper",
+                        saw(note()).ladder(500.0, 0.0).scale(8.0).soft_clip().mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+            Term {
+                name: "soft vs hard vs fold",
+                means: "Three ways to bend a wave that's been pushed past the limit. Soft clipping rounds the peaks \
+                        (warm, tube-like). Hard clipping chops them flat (fuzzy, buzzy). Wavefolding reflects them \
+                        back inward (hollow, vocal, metallic: the modern growl).",
+                listen: "The same dark Reese, clean and then pushed 4 times into each shaper. All three add \
+                         harmonics above the filter's 400 Hz cutoff; fold adds the strangest ones.",
+                notes: &[("A1", 2.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "clean",
+                        saw(note()).mix(saw(note().scale(1.0116)), 0.5).ladder(400.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "soft clip ×4",
+                        saw(note()).mix(saw(note().scale(1.0116)), 0.5).ladder(400.0, 0.0).scale(4.0).soft_clip().mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "hard clip ×4",
+                        saw(note()).mix(saw(note().scale(1.0116)), 0.5).ladder(400.0, 0.0).scale(4.0).hard_clip().mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "fold ×4",
+                        saw(note()).mix(saw(note().scale(1.0116)), 0.5).ladder(400.0, 0.0).scale(4.0).fold().mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+            Term {
+                name: "drive sweep",
+                means: "Turning the drive up and down while a note plays. With a wavefolder this changes the \
+                        sound's whole character, not just its loudness, which is why growl basses move the drive \
+                        the way older synths moved the filter.",
+                listen: "The drive into the folder rises from 1 to 11 over four seconds. At 1 it's clean; each \
+                         time the peaks fold over once more, a new layer of harmonics snaps in.",
+                notes: &[("A1", 4.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![sound!(
+                    "fold, drive rising 1 → 11",
+                    saw(note())
+                        .mix(saw(note().scale(1.0116)), 0.5)
+                        .ladder(400.0, 0.0)
+                        .mul(lfo(LfoShape::Saw, 0.25).scale(5.0).offset(6.0))
+                        .fold()
+                        .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                )],
+            },
+            Term {
+                name: "bitcrushed",
+                means: "Fewer loudness steps than real audio's 65,536 (16 bits), so smooth curves become \
+                        staircases. The rounding error is a fizzy, crunchy noise that follows the sound.",
+                listen: "The same line at full depth, 6 bits (64 steps) and 3 bits (8 steps). The crushing comes \
+                         after the envelope, so notes break up into crackle as they fade out.",
+                notes: &[("A4", 0.4), ("C5", 0.4), ("E5", 0.4), ("A5", 0.8)],
+                tail_s: 0.4,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("full depth", triangle(note()).mul(adsr(0.005, 0.3, 0.4, 0.3))),
+                    sound!("6 bits", triangle(note()).mul(adsr(0.005, 0.3, 0.4, 0.3)).bitcrush(6)),
+                    sound!("3 bits", triangle(note()).mul(adsr(0.005, 0.3, 0.4, 0.3)).bitcrush(3)),
+                ],
+            },
+            Term {
+                name: "downsampled",
+                means: "As if the sample rate were much lower: each sample is held for a while. Harmonics fold \
+                        back down as aliasing, giving a metallic, ringing, early-video-game sound.",
+                listen: "The same line at the full 48 kHz, then held to 8 kHz and 2 kHz. At 2 kHz, new tones that \
+                         aren't in the melody ring out against it.",
+                notes: &[("A4", 0.4), ("C5", 0.4), ("E5", 0.4), ("A5", 0.8)],
+                tail_s: 0.4,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("48 kHz", triangle(note()).mul(adsr(0.005, 0.3, 0.4, 0.3))),
+                    sound!("8 kHz", triangle(note()).mul(adsr(0.005, 0.3, 0.4, 0.3)).downsample(8000.0)),
+                    sound!("2 kHz", triangle(note()).mul(adsr(0.005, 0.3, 0.4, 0.3)).downsample(2000.0)),
                 ],
             },
         ],
