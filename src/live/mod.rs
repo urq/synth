@@ -26,7 +26,7 @@ use std::sync::Arc;
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::engine::PreparedPatch;
-use crate::live::audio::{start_audio, AudioSource, Command};
+use crate::live::audio::{start_audio, AudioSource, Command, Queues};
 use crate::live::keys::KeyTracker;
 use crate::live::record::Deck;
 use crate::live::reload::Versions;
@@ -34,6 +34,7 @@ use crate::live::scope::Scope;
 use crate::live::spectrum::{Spectrum, FFT_SIZE};
 use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPES, LFO_TARGETS, WAVES};
 use crate::plot::spectrum_db;
+use crate::tempo::{div, Division};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 510;
@@ -44,6 +45,8 @@ const PIANO_BOTTOM: usize = 220;
 const SCOPE_BOTTOM: usize = 360;
 /// Room for far more events than a person can produce between batches.
 const EVENT_QUEUE: usize = 1024;
+/// The stutter keys and the note length each holds, longest first.
+const STUTTER_KEYS: [(Key, u32); 4] = [(Key::Key1, 4), (Key::Key2, 8), (Key::Key3, 16), (Key::Key4, 32)];
 /// Replaced patches on their way back to be dropped; see [`audio`].
 const RETIRED_QUEUE: usize = 16;
 /// About 0.7 s of samples at 48 kHz: plenty of slack for the window, which
@@ -73,8 +76,14 @@ pub enum Panel {
 
 /// Open the window and play `make`'s source from the computer keyboard, and
 /// from a MIDI keyboard if one is connected (`midi_in` picks one by name),
-/// until the window is closed or Escape is pressed.
-pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: Option<&str>) -> anyhow::Result<()> {
+/// until the window is closed or Escape is pressed. `bpm` is the tempo the
+/// effects keep time by.
+pub fn run<A: AudioSource>(
+    make: impl FnOnce(f32) -> A,
+    panel: Panel,
+    midi_in: Option<&str>,
+    bpm: f32,
+) -> anyhow::Result<()> {
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
     let (from_keyboard, to_audio_midi) = rtrb::RingBuffer::new(EVENT_QUEUE);
     // Kept alive until the window closes; dropping it disconnects.
@@ -88,7 +97,9 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
     let (to_scope, mut from_audio) = rtrb::RingBuffer::new(SCOPE_QUEUE);
     let (to_main, mut retired) = rtrb::RingBuffer::new(RETIRED_QUEUE);
     let (tap, recorded, switch) = record::tap(record::QUEUE);
-    let (_stream, sample_rate) = start_audio(make, from_main, to_audio_midi, to_scope, to_main, tap)?;
+    let queues = Queues { commands: from_main, midi: to_audio_midi, scope: to_scope, retired: to_main, record: tap };
+    let (_stream, sample_rate) = start_audio(make, queues, bpm)?;
+    let mut stutter: Option<Division> = None;
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
     // One watcher per patch file, in zone order.
@@ -129,6 +140,7 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
             let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
             println!("Edit and save {} to hear the change.", names.join(" or "));
             println!("Tab: A/B compare with the version from before your last save.");
+            println!("Hold 1 / 2 / 3 / 4: stutter at 1/4, 1/8, 1/16, 1/32 ({bpm} BPM). Shortest held wins.");
         }
     }
 
@@ -176,6 +188,17 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
         while retired.pop().is_ok() {}
 
         // R starts or stops recording on the press, not while held.
+        // Held number keys stutter (patch mode only: the playground uses them
+        // for waveforms). The shortest note length held wins, so holding 1
+        // then adding 2, 3, 4 builds up.
+        if let Panel::Patches { .. } = &panel {
+            let wanted = STUTTER_KEYS.iter().rev().find(|(k, _)| down.contains(k)).map(|&(_, den)| div(1, den));
+            if wanted != stutter {
+                stutter = wanted;
+                let _ = to_audio.push(Command::Stutter(wanted));
+            }
+        }
+
         // Tab swaps to the other remembered version of the last-saved patch.
         let tab_down = down.contains(&Key::Tab);
         if tab_down
@@ -218,7 +241,8 @@ pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: O
                 format!("synth — {title} · octave {} (A = C{}){flag}", keys.octave(), keys.octave())
             }
         };
-        window.set_title(&format!("{}{status}", if deck.is_recording() { "● REC · " } else { "" }));
+        let stuttering = stutter.map_or(String::new(), |d| format!("STUTTER {d} · "));
+        window.set_title(&format!("{}{stuttering}{status}", if deck.is_recording() { "● REC · " } else { "" }));
         draw_keyboard(&mut pixels, &down);
         scope.drain(&mut from_audio);
         draw_scope(&mut pixels, scope.sweep());

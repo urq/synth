@@ -24,7 +24,9 @@ use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 
 use crate::engine::{Engine, PreparedPatch};
 use crate::event::NoteEvent;
+use crate::fx::stutter::Stutter;
 use crate::live::record::Tap;
+use crate::tempo::Division;
 use crate::zones::Zones;
 
 /// Frames per batch we ask the sound card for: ~5.3 ms at 48 kHz.
@@ -47,6 +49,23 @@ pub enum Command {
         zone: usize,
         patch: PreparedPatch,
     },
+    /// Engage the stutter at this note length, or let go (`None`).
+    Stutter(Option<Division>),
+}
+
+/// The audio thread's ends of every queue between it and the rest of the
+/// program.
+pub struct Queues {
+    /// Notes, patches and effect controls from the window.
+    pub commands: rtrb::Consumer<Command>,
+    /// Notes from a MIDI keyboard, straight from the MIDI thread.
+    pub midi: rtrb::Consumer<NoteEvent>,
+    /// Every output sample, for the window's scope and spectrum.
+    pub scope: rtrb::Producer<f32>,
+    /// Replaced patches, going back to be dropped.
+    pub retired: rtrb::Producer<PreparedPatch>,
+    /// Every output sample, while recording.
+    pub record: Tap,
 }
 
 /// Anything that can play notes in real time.
@@ -102,14 +121,16 @@ impl AudioSource for Zones {
 /// So a new patch waits in `pending` while the output **ducks**: the gain
 /// fades to zero over [`DUCK_S`], the swap happens in the silence, and the
 /// gain fades back up.
+///
+/// After the source come the effects (see [`crate::fx`]): every sample
+/// passes through them on its way to the speakers, the scope and the
+/// recorder.
 struct Callback<A> {
     source: A,
-    commands: rtrb::Consumer<Command>,
-    /// Notes from a MIDI keyboard, straight from the MIDI thread.
-    midi: rtrb::Consumer<NoteEvent>,
-    scope: rtrb::Producer<f32>,
-    retired: rtrb::Producer<PreparedPatch>,
-    record: Tap,
+    q: Queues,
+    stutter: Stutter,
+    /// The tempo the effects keep time by.
+    bpm: f32,
     /// Patches waiting for the next swap, one slot per zone, so saving two
     /// patch files at once doesn't lose either.
     pending: [Option<PreparedPatch>; MAX_ZONES],
@@ -120,18 +141,11 @@ struct Callback<A> {
 }
 
 impl<A: AudioSource> Callback<A> {
-    fn new(
-        source: A,
-        commands: rtrb::Consumer<Command>,
-        midi: rtrb::Consumer<NoteEvent>,
-        scope: rtrb::Producer<f32>,
-        retired: rtrb::Producer<PreparedPatch>,
-        record: Tap,
-        sample_rate: f32,
-    ) -> Self {
+    fn new(source: A, q: Queues, sample_rate: f32, bpm: f32) -> Self {
         let duck_step = 1.0 / (DUCK_S * sample_rate);
         let pending = std::array::from_fn(|_| None);
-        Self { source, commands, midi, scope, retired, record, pending, gain: 1.0, duck_step }
+        let stutter = Stutter::new(sample_rate);
+        Self { source, q, stutter, bpm, pending, gain: 1.0, duck_step }
     }
 
     /// Send a patch we're done with to the main thread to be dropped.
@@ -140,13 +154,13 @@ impl<A: AudioSource> Callback<A> {
         // at most every 100 ms, so it's never full in practice. If it were,
         // the patch would be dropped here: a rare risk of a dropout, never
         // a crash.
-        let _ = self.retired.push(patch);
+        let _ = self.q.retired.push(patch);
     }
 
     /// Fill one batch from the sound card: `data` holds `channels`
     /// interleaved samples per frame.
     fn fill(&mut self, data: &mut [f32], channels: usize) {
-        while let Ok(command) = self.commands.pop() {
+        while let Ok(command) = self.q.commands.pop() {
             match command {
                 Command::Note(ev) => self.source.handle(ev),
                 // A newer patch replaces one still waiting for the same zone.
@@ -158,9 +172,10 @@ impl<A: AudioSource> Callback<A> {
                     }
                     None => self.retire(patch),
                 },
+                Command::Stutter(length) => self.stutter.set(length, self.bpm),
             }
         }
-        while let Ok(ev) = self.midi.pop() {
+        while let Ok(ev) = self.q.midi.pop() {
             self.source.handle(ev);
         }
         for frame in data.chunks_mut(channels) {
@@ -180,14 +195,14 @@ impl<A: AudioSource> Callback<A> {
             } else {
                 self.gain = (self.gain + self.duck_step).min(1.0);
             }
-            let s = self.source.next_sample() * self.gain;
+            let s = self.stutter.process(self.source.next_sample() * self.gain);
             // Our synth is mono; copy each sample to every speaker channel.
             frame.fill(s);
             // If the window has fallen behind and the scope queue is
             // full, drop the sample: a gap in the picture is harmless,
             // waiting for the window would make a gap in the sound.
-            let _ = self.scope.push(s);
-            self.record.push(s);
+            let _ = self.q.scope.push(s);
+            self.q.record.push(s);
         }
     }
 }
@@ -195,18 +210,14 @@ impl<A: AudioSource> Callback<A> {
 /// Open the default output device and start pulling samples from a source.
 ///
 /// `make` receives the device's sample rate and builds the source, so the
-/// source never has to guess the rate. Notes arrive on `commands` (from
-/// the window) and `midi` (from a MIDI keyboard). Every output sample is also copied
-/// into `scope` for the window to draw and offered to `record`, and replaced
-/// patches come back on `retired`. Returns the stream and its sample rate; audio stops when the
-/// stream is dropped.
+/// source never has to guess the rate. `queues` connect the audio thread to
+/// the window, the MIDI keyboard and the recorder; `bpm` is the tempo the
+/// effects keep time by. Returns the stream and its sample rate; audio stops
+/// when the stream is dropped.
 pub fn start_audio<A: AudioSource>(
     make: impl FnOnce(f32) -> A,
-    commands: rtrb::Consumer<Command>,
-    midi: rtrb::Consumer<NoteEvent>,
-    scope: rtrb::Producer<f32>,
-    retired: rtrb::Producer<PreparedPatch>,
-    record: Tap,
+    queues: Queues,
+    bpm: f32,
 ) -> anyhow::Result<(cpal::Stream, f32)> {
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let supported = device.default_output_config()?;
@@ -225,7 +236,7 @@ pub fn start_audio<A: AudioSource>(
     let config = StreamConfig { buffer_size, ..supported.into() };
     let channels = config.channels as usize;
     let sample_rate = config.sample_rate as f32;
-    let mut callback = Callback::new(make(sample_rate), commands, midi, scope, retired, record, sample_rate);
+    let mut callback = Callback::new(make(sample_rate), queues, sample_rate, bpm);
 
     let stream = device.build_output_stream(
         config,
@@ -256,7 +267,8 @@ mod tests {
         let engine = Engine::new(PreparedPatch::new(&sine), 48_000.0);
         let (tap, _recorded, _switch) = crate::live::record::tap(16);
         let (_to_audio_midi, midi) = rtrb::RingBuffer::new(8);
-        let mut callback = Callback::new(engine, commands, midi, to_scope, to_main, tap, 48_000.0);
+        let queues = Queues { commands, midi, scope: to_scope, retired: to_main, record: tap };
+        let mut callback = Callback::new(engine, queues, 48_000.0, 120.0);
 
         // Hold a note, let it settle, then swap patches mid-note.
         to_audio.push(Command::Note(NoteEvent::On { key: 69, velocity: 1.0 })).unwrap();

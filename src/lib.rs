@@ -7,6 +7,7 @@ pub mod engine;
 pub mod env;
 pub mod event;
 pub mod filter;
+pub mod fx;
 pub mod glide;
 pub mod lfo;
 pub mod live;

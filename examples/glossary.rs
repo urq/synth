@@ -932,6 +932,69 @@ fn groups() -> Vec<Group> {
                 ],
             },
             Term {
+                name: "stutter",
+                means: "A short slice of the sound grabbed and repeated in time with the music: 'b-b-b-bass'. \
+                        Shortening the slice as it goes (quarter, eighth, sixteenth, thirty-second notes) makes the \
+                        rising machine-gun build-up of glitch and dubstep, before everything drops back in.",
+                listen: "A two-bar bass riff, then the same riff with the stutter grabbing a sixteenth on beat 3 \
+                         for one beat, then a full build-up: 1/4, 1/8, 1/16, 1/32, then release for the last bar. \
+                         Note that while it stutters, the riff carries on underneath and comes back in on time.",
+                notes: &[
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("C2", 0.25),
+                    ("A1", 0.25),
+                    ("E2", 0.25),
+                    ("A1", 0.25),
+                    ("G1", 0.25),
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("C2", 0.25),
+                    ("A1", 0.25),
+                    ("E2", 0.25),
+                    ("D2", 0.25),
+                    ("C2", 0.25),
+                    ("G1", 0.25),
+                ],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "the riff, no stutter",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(adsr(0.002, 0.15, 0.0, 0.05).scale(2500.0).offset(200.0), 0.5)
+                            .mul(adsr(0.002, 0.2, 0.5, 0.05)),
+                        Play::Each(0.8)
+                    ),
+                    sound!(
+                        "a 1/16 stutter for one beat",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(adsr(0.002, 0.15, 0.0, 0.05).scale(2500.0).offset(200.0), 0.5)
+                            .mul(adsr(0.002, 0.2, 0.5, 0.05))
+                            .stutter(&[(1.0, Some(div(1, 16))), (1.5, None)]),
+                        Play::Each(0.8)
+                    ),
+                    sound!(
+                        "build-up: 1/4, 1/8, 1/16, 1/32",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(adsr(0.002, 0.15, 0.0, 0.05).scale(2500.0).offset(200.0), 0.5)
+                            .mul(adsr(0.002, 0.2, 0.5, 0.05))
+                            .stutter(&[
+                                (1.0, Some(div(1, 4))),
+                                (1.5, Some(div(1, 8))),
+                                (1.75, Some(div(1, 16))),
+                                (1.875, Some(div(1, 32))),
+                                (2.0, None)
+                            ]),
+                        Play::Each(0.8)
+                    ),
+                ],
+            },
+            Term {
                 name: "retrigger / key sync",
                 means: "Whether an LFO restarts its cycle at every new note. Free-running, it carries on through \
                         the notes, so each note catches it somewhere different. Retriggered, every note starts its \

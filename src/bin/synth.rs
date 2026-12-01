@@ -86,13 +86,14 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::Play { patch: None, midi_in, .. } => {
+        Command::Play { patch: None, midi_in, bpm, .. } => {
             let controls = Arc::new(Controls::default());
             let for_voice = controls.clone();
             live::run(
                 move |rate| SimplePlayer::new(playground_voice(for_voice), rate),
                 Panel::Playground(controls),
                 midi_in.as_deref(),
+                bpm,
             )
         }
         Command::Play { patch: Some(path), upper: None, midi_in, bpm, .. } => {
@@ -109,6 +110,7 @@ fn main() -> anyhow::Result<()> {
                 },
                 Panel::Patches { files: vec![path], title },
                 midi_in.as_deref(),
+                bpm,
             )
         }
         Command::Play {
@@ -138,6 +140,7 @@ fn main() -> anyhow::Result<()> {
                 },
                 Panel::Patches { files: vec![lower_path, upper_path], title },
                 midi_in.as_deref(),
+                bpm,
             )
         }
         Command::Render { patch, notes, midi, dur, out, plot, bpm } => {

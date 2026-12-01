@@ -190,6 +190,19 @@ pub trait SignalExt: Signal + Sized {
         crate::distort::Downsample { input: self, rate_hz, phase: 0.0, held: 0.0 }
     }
 
+    /// Stutter on a schedule: at each `(seconds, length)` the stutter engages
+    /// at that note length, or lets go for `None`. For demos and renders;
+    /// live play drives a [`crate::fx::stutter::Stutter`] from the keys.
+    fn stutter(self, schedule: &[(f32, Option<crate::tempo::Division>)]) -> crate::fx::stutter::Stuttered<Self> {
+        crate::fx::stutter::Stuttered {
+            input: self,
+            stutter: None,
+            schedule: schedule.to_vec(),
+            next_change: 0,
+            samples: 0,
+        }
+    }
+
     /// Erase the concrete type, so differently-built signals can be stored
     /// side by side (in a `Vec`, or chosen at runtime from a patch file).
     fn boxed(self) -> Box<dyn Signal>
