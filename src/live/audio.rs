@@ -80,6 +80,8 @@ impl AudioSource for Engine {
 struct Callback<A> {
     source: A,
     commands: rtrb::Consumer<Command>,
+    /// Notes from a MIDI keyboard, straight from the MIDI thread.
+    midi: rtrb::Consumer<NoteEvent>,
     scope: rtrb::Producer<f32>,
     retired: rtrb::Producer<PreparedPatch>,
     record: Tap,
@@ -94,13 +96,14 @@ impl<A: AudioSource> Callback<A> {
     fn new(
         source: A,
         commands: rtrb::Consumer<Command>,
+        midi: rtrb::Consumer<NoteEvent>,
         scope: rtrb::Producer<f32>,
         retired: rtrb::Producer<PreparedPatch>,
         record: Tap,
         sample_rate: f32,
     ) -> Self {
         let duck_step = 1.0 / (DUCK_S * sample_rate);
-        Self { source, commands, scope, retired, record, pending: None, gain: 1.0, duck_step }
+        Self { source, commands, midi, scope, retired, record, pending: None, gain: 1.0, duck_step }
     }
 
     /// Send a patch we're done with to the main thread to be dropped.
@@ -125,6 +128,9 @@ impl<A: AudioSource> Callback<A> {
                     }
                 }
             }
+        }
+        while let Ok(ev) = self.midi.pop() {
+            self.source.handle(ev);
         }
         for frame in data.chunks_mut(channels) {
             if self.pending.is_some() {
@@ -154,13 +160,15 @@ impl<A: AudioSource> Callback<A> {
 /// Open the default output device and start pulling samples from a source.
 ///
 /// `make` receives the device's sample rate and builds the source, so the
-/// source never has to guess the rate. Every output sample is also copied
+/// source never has to guess the rate. Notes arrive on `commands` (from
+/// the window) and `midi` (from a MIDI keyboard). Every output sample is also copied
 /// into `scope` for the window to draw and offered to `record`, and replaced
 /// patches come back on `retired`. Returns the stream and its sample rate; audio stops when the
 /// stream is dropped.
 pub fn start_audio<A: AudioSource>(
     make: impl FnOnce(f32) -> A,
     commands: rtrb::Consumer<Command>,
+    midi: rtrb::Consumer<NoteEvent>,
     scope: rtrb::Producer<f32>,
     retired: rtrb::Producer<PreparedPatch>,
     record: Tap,
@@ -182,7 +190,7 @@ pub fn start_audio<A: AudioSource>(
     let config = StreamConfig { buffer_size, ..supported.into() };
     let channels = config.channels as usize;
     let sample_rate = config.sample_rate as f32;
-    let mut callback = Callback::new(make(sample_rate), commands, scope, retired, record, sample_rate);
+    let mut callback = Callback::new(make(sample_rate), commands, midi, scope, retired, record, sample_rate);
 
     let stream = device.build_output_stream(
         config,
@@ -212,7 +220,8 @@ mod tests {
         let (to_main, mut retired) = rtrb::RingBuffer::new(4);
         let engine = Engine::new(PreparedPatch::new(&sine), 48_000.0);
         let (tap, _recorded, _switch) = crate::live::record::tap(16);
-        let mut callback = Callback::new(engine, commands, to_scope, to_main, tap, 48_000.0);
+        let (_to_audio_midi, midi) = rtrb::RingBuffer::new(8);
+        let mut callback = Callback::new(engine, commands, midi, to_scope, to_main, tap, 48_000.0);
 
         // Hold a note, let it settle, then swap patches mid-note.
         to_audio.push(Command::Note(NoteEvent::On { key: 69, velocity: 1.0 })).unwrap();

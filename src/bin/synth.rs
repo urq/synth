@@ -35,6 +35,10 @@ enum Command {
     Play {
         /// A patch file (TOML), e.g. patches/bass.toml.
         patch: Option<PathBuf>,
+        /// Which MIDI input to play from: part of its name, e.g. "C2MIDI".
+        /// Without it, the first one found is used, if any.
+        #[arg(long)]
+        midi_in: Option<String>,
     },
     /// Render a note, a chord, or a MIDI file through a patch to a WAV file.
     Render {
@@ -60,12 +64,16 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::Play { patch: None } => {
+        Command::Play { patch: None, midi_in } => {
             let controls = Arc::new(Controls::default());
             let for_voice = controls.clone();
-            live::run(move |rate| SimplePlayer::new(playground_voice(for_voice), rate), Panel::Playground(controls))
+            live::run(
+                move |rate| SimplePlayer::new(playground_voice(for_voice), rate),
+                Panel::Playground(controls),
+                midi_in.as_deref(),
+            )
         }
-        Command::Play { patch: Some(path) } => {
+        Command::Play { patch: Some(path), midi_in } => {
             let patch = load_patch(&path)?;
             let mode = match patch.voice_mode {
                 VoiceMode::Poly => format!("poly, up to {MAX_VOICES} notes at once"),
@@ -74,7 +82,7 @@ fn main() -> anyhow::Result<()> {
             println!("Playing {} ({mode}).", path.display());
             // `make` runs before the stream starts, so building every voice
             // (allocating) here stays off the audio thread.
-            live::run(move |rate| Engine::new(PreparedPatch::new(&patch), rate), Panel::Patch(path))
+            live::run(move |rate| Engine::new(PreparedPatch::new(&patch), rate), Panel::Patch(path), midi_in.as_deref())
         }
         Command::Render { patch, notes, midi, dur, out, plot } => {
             let patch = load_patch(&patch)?;

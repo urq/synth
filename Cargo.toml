@@ -9,6 +9,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.6.10", features = ["derive"] }
 cpal = "0.18.2"
 hound = "3.5.1"
+midir = "0.11.2"
 midly = "0.5.3"
 minifb = "0.29.0"
 plotters = "0.3.7"

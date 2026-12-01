@@ -11,6 +11,7 @@
 
 pub mod audio;
 pub mod keys;
+pub mod midi_in;
 pub mod player;
 pub mod record;
 pub mod reload;
@@ -67,14 +68,24 @@ pub enum Panel {
     Patch(PathBuf),
 }
 
-/// Open the window and play `make`'s source from the keyboard until the
-/// window is closed or Escape is pressed.
-pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel) -> anyhow::Result<()> {
+/// Open the window and play `make`'s source from the computer keyboard, and
+/// from a MIDI keyboard if one is connected (`midi_in` picks one by name),
+/// until the window is closed or Escape is pressed.
+pub fn run<A: AudioSource>(make: impl FnOnce(f32) -> A, panel: Panel, midi_in: Option<&str>) -> anyhow::Result<()> {
     let (mut to_audio, from_main) = rtrb::RingBuffer::new(EVENT_QUEUE);
+    let (from_keyboard, to_audio_midi) = rtrb::RingBuffer::new(EVENT_QUEUE);
+    // Kept alive until the window closes; dropping it disconnects.
+    let _midi = match midi_in::open(midi_in, from_keyboard)? {
+        Some((connection, name)) => {
+            println!("MIDI keyboard: {name}");
+            Some(connection)
+        }
+        None => None,
+    };
     let (to_scope, mut from_audio) = rtrb::RingBuffer::new(SCOPE_QUEUE);
     let (to_main, mut retired) = rtrb::RingBuffer::new(RETIRED_QUEUE);
     let (tap, recorded, switch) = record::tap(record::QUEUE);
-    let (_stream, sample_rate) = start_audio(make, from_main, to_scope, to_main, tap)?;
+    let (_stream, sample_rate) = start_audio(make, from_main, to_audio_midi, to_scope, to_main, tap)?;
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
     let changes = match &panel {
