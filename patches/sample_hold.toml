@@ -1,0 +1,54 @@
+# Sample & hold: the "computer thinking" bleeps of old sci-fi.
+#
+# Eight times a second the LFO picks a new random value and holds it until
+# the next tick. That value moves the cutoff of a resonant filter, so a held
+# note jumps between random brightnesses in rhythm, each step ringing a
+# little from the resonance.
+#
+# In a chord the notes mostly step together: every voice's LFO draws from
+# the same random sequence. (Voices can drift apart over time, since a
+# voice's LFO only runs while that voice is sounding.)
+#
+# Try: cargo run --release --bin synth -- play patches/sample_hold.toml
+# Things to change while it plays (hot-reload picks them up on save):
+#   rate_hz    slower (2-4) for a lazy burble, faster (12-16) for chatter
+#   resonance  up toward 0.9 for wetter, more whistling steps
+#   to_cutoff  wider swings; down to 400 for something subtle
+#   shape      "sine" or "triangle" to hear smooth movement for comparison
+
+velocity_to_filter = 0.6   # the start-of-note blip is bigger when you hit the key harder
+
+[[oscs]]
+wave = "square"
+level = 1.0
+
+[[oscs]]
+wave = "saw"
+octave = -1
+level = 0.4
+
+[filter]
+cutoff_hz = 1600
+resonance = 0.7
+key_tracking = 0.5    # higher notes stay bright too
+env_amount_hz = 800   # a small bright blip at the start of each note
+
+[filter_env]
+attack_s = 0.002
+decay_s = 0.15
+sustain = 0.0
+release_s = 0.1
+
+[amp_env]
+attack_s = 0.005
+decay_s = 0.0
+sustain = 1.0
+release_s = 0.3
+
+[lfo]
+shape = "sample_hold"
+rate_hz = 8.0
+
+[modulation]
+source = "lfo"
+to_cutoff = 1300      # the random steps swing the cutoff up to 1300 Hz either way
