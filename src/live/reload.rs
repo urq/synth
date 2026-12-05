@@ -105,6 +105,11 @@ impl Versions {
         Some(&self.playing)
     }
 
+    /// The version that's playing.
+    pub fn playing(&self) -> &Patch {
+        &self.playing
+    }
+
     pub fn showing_previous(&self) -> bool {
         self.showing_previous
     }

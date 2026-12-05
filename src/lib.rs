@@ -17,6 +17,7 @@ pub mod osc;
 pub mod output;
 pub mod patch;
 pub mod plot;
+pub mod quiz;
 pub mod render;
 pub mod signal;
 pub mod tempo;

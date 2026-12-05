@@ -1256,5 +1256,6 @@ img { width: 100%; display: block; border-radius: 4px; }
 <p class=sub>Words people use for sounds, each with sounds from this synth and the code that made them.
 Sounds under one word are matched in level, so you compare character, not volume: by average loudness
 for tone words, and by peak for shape and movement words, so both start equally loud.
-Regenerate with <code>cargo run --release --example glossary</code>. <a href="index.html">Gallery</a></p>
+Regenerate with <code>cargo run --release --example glossary</code>. <a href="index.html">Gallery</a> ·
+<a href="quiz.html">Ear-training games</a></p>
 "#;

@@ -17,6 +17,7 @@ use synth::live::{
 use synth::midi::load_midi;
 use synth::patch::{Patch, VoiceMode};
 use synth::plot::{plot_spectrum, plot_waveform};
+use synth::quiz::score;
 use synth::render::{render_events, write_wav, TimedEvent};
 use synth::zones::Zones;
 
@@ -57,6 +58,28 @@ enum Command {
         /// (e.g. an LFO with sync = "1/8").
         #[arg(long, default_value_t = 120.0)]
         bpm: f32,
+    },
+    /// Ear training: edit a patch file until it sounds like a hidden target.
+    /// Each save is scored out of 100 with hints; Enter in the window
+    /// switches between hearing the target and your patch. Hear the targets
+    /// and play the other games in out/quiz.html.
+    Match {
+        /// Which target, 1 (one part to find) to 10 (all six).
+        #[arg(default_value_t = 1)]
+        number: usize,
+        /// The patch file you edit; created from the plain starting sound if
+        /// it doesn't exist.
+        #[arg(long, default_value = "patches/match.toml")]
+        file: PathBuf,
+        /// Start the file over from the plain sound.
+        #[arg(long)]
+        reset: bool,
+        /// Print the target's patch instead of playing (a spoiler!).
+        #[arg(long)]
+        reveal: bool,
+        /// Which MIDI input to play from: part of its name, e.g. "C2MIDI".
+        #[arg(long)]
+        midi_in: Option<String>,
     },
     /// Render a note, a chord, or a MIDI file through a patch to a WAV file.
     Render {
@@ -108,7 +131,7 @@ fn main() -> anyhow::Result<()> {
                     engine.set_tempo(bpm);
                     engine
                 },
-                Panel::Patches { files: vec![path], title },
+                Panel::Patches { files: vec![path], title, target: None },
                 midi_in.as_deref(),
                 bpm,
             )
@@ -138,11 +161,12 @@ fn main() -> anyhow::Result<()> {
                     zones.set_tempo(bpm);
                     zones
                 },
-                Panel::Patches { files: vec![lower_path, upper_path], title },
+                Panel::Patches { files: vec![lower_path, upper_path], title, target: None },
                 midi_in.as_deref(),
                 bpm,
             )
         }
+        Command::Match { number, file, reset, reveal, midi_in } => play_match(number, &file, reset, reveal, midi_in),
         Command::Render { patch, notes, midi, dur, out, plot, bpm } => {
             let patch = load_patch(&patch)?;
             let (events, what) = match (notes, midi) {
@@ -162,6 +186,43 @@ fn main() -> anyhow::Result<()> {
             render(&patch, &events, &what, &out, plot, bpm)
         }
     }
+}
+
+/// `synth match`: set up the file, then play it with the target hidden.
+fn play_match(number: usize, file: &Path, reset: bool, reveal: bool, midi_in: Option<String>) -> anyhow::Result<()> {
+    let targets = score::targets();
+    let Some(target) = number.checked_sub(1).and_then(|i| targets.get(i)) else {
+        bail!("there are targets 1 to {}", targets.len());
+    };
+    if reveal {
+        println!("# Target {number}\n{}", target.sketch.toml());
+        return Ok(());
+    }
+    if reset || !file.exists() {
+        let starter = format!(
+            "# Match it: edit this patch until it sounds like the target, and save.\n\
+             # Each save prints a score out of 100 and hints in the terminal; Enter in\n\
+             # the window switches between the target and this patch.\n\
+             # Start over: synth match {number} --reset\n\n{}",
+            score::starter().toml()
+        );
+        std::fs::write(file, starter).with_context(|| format!("writing {}", file.display()))?;
+        println!("Wrote {} (the plain starting sound).", file.display());
+    }
+    println!(
+        "Target {number} of {}: {} of the 6 parts (waveform, layer, filter, envelope, movement, drive) differ from the plain sound.",
+        targets.len(),
+        target.differs
+    );
+    println!("Match it by editing {}. {} or more counts as matched.", file.display(), score::MATCHED);
+    let patch = load_patch(file)?;
+    let title = format!("match target {number} · {}", file_name(file));
+    live::run(
+        move |rate| Engine::new(PreparedPatch::new(&patch), rate),
+        Panel::Patches { files: vec![file.to_owned()], title, target: Some(target.sketch.patch()) },
+        midi_in.as_deref(),
+        120.0,
+    )
 }
 
 /// How a patch plays, for the startup message.

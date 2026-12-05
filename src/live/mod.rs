@@ -33,7 +33,9 @@ use crate::live::reload::Versions;
 use crate::live::scope::Scope;
 use crate::live::spectrum::{Spectrum, FFT_SIZE};
 use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPES, LFO_TARGETS, WAVES};
+use crate::patch::Patch;
 use crate::plot::spectrum_db;
+use crate::quiz::score::compare;
 use crate::tempo::{div, Division};
 
 const WIDTH: usize = 640;
@@ -71,7 +73,11 @@ pub enum Panel {
     /// is set by the files, so the window shows only the piano, and watches
     /// each file to reload it into its zone when it's saved. `title`
     /// describes the setup for the title bar.
-    Patches { files: Vec<PathBuf>, title: String },
+    ///
+    /// With a `target` (from `synth match`), each save of the first file is
+    /// scored against the target (see [`crate::quiz::score`]), and Enter
+    /// switches between hearing the target and hearing the file.
+    Patches { files: Vec<PathBuf>, title: String, target: Option<Patch> },
 }
 
 /// Open the window and play `make`'s source from the computer keyboard, and
@@ -123,6 +129,23 @@ pub fn run<A: AudioSource>(
     };
     let mut ab_zone = 0;
     let mut tab_was_down = false;
+    // Match mode: the target, the latest score, and whether Enter has
+    // switched to hearing the target.
+    let target = match &panel {
+        Panel::Patches { target, .. } => target.clone(),
+        Panel::Playground(_) => None,
+    };
+    let score_against = |patch: &Patch, target: &Patch| {
+        let c = compare(patch, target);
+        println!("{}", c.report());
+        c.score
+    };
+    let mut score = match (&target, versions.first()) {
+        (Some(t), Some(v)) => Some(score_against(v.playing(), t)),
+        _ => None,
+    };
+    let mut hearing_target = false;
+    let mut enter_was_down = false;
     let mut scope = Scope::new(sample_rate);
     let mut analyzer = Spectrum::new(SPECTRUM_W);
 
@@ -141,6 +164,9 @@ pub fn run<A: AudioSource>(
             println!("Edit and save {} to hear the change.", names.join(" or "));
             println!("Tab: A/B compare with the version from before your last save.");
             println!("Hold 1 / 2 / 3 / 4: stutter at 1/4, 1/8, 1/16, 1/32 ({bpm} BPM). Shortest held wins.");
+            if target.is_some() {
+                println!("Enter: switch between hearing the target and your patch. Each save is scored.");
+            }
         }
     }
 
@@ -172,9 +198,13 @@ pub fn run<A: AudioSource>(
                 match loaded {
                     Ok(patch) => {
                         let _ = to_audio.push(Command::Patch { zone, patch: PreparedPatch::new(&patch) });
+                        println!("reloaded {}", path.display());
+                        if let (Some(t), 0) = (&target, zone) {
+                            score = Some(score_against(&patch, t));
+                            hearing_target = false;
+                        }
                         versions[zone].loaded(patch);
                         ab_zone = zone;
-                        println!("reloaded {}", path.display());
                         patch_error = false;
                     }
                     Err(e) => {
@@ -209,11 +239,25 @@ pub fn run<A: AudioSource>(
                 Some(patch) => {
                     let _ = to_audio.push(Command::Patch { zone: ab_zone, patch: PreparedPatch::new(patch) });
                     println!("A/B: {}", if v.showing_previous() { "previous version" } else { "latest version" });
+                    hearing_target = false;
                 }
                 None => println!("A/B: nothing to compare yet; save the patch file once first."),
             }
         }
         tab_was_down = tab_down;
+
+        // Enter switches between the target and the file (match mode).
+        let enter_down = down.contains(&Key::Enter);
+        if enter_down
+            && !enter_was_down
+            && let (Some(t), Some(v)) = (&target, versions.first())
+        {
+            hearing_target = !hearing_target;
+            let patch = if hearing_target { t } else { v.playing() };
+            let _ = to_audio.push(Command::Patch { zone: 0, patch: PreparedPatch::new(patch) });
+            println!("{}", if hearing_target { "Hearing the TARGET" } else { "Hearing YOUR patch" });
+        }
+        enter_was_down = enter_down;
 
         let r_down = down.contains(&Key::R);
         let toggled = if r_down && !r_was_down { deck.toggle() } else { Ok(()) };
@@ -231,6 +275,11 @@ pub fn run<A: AudioSource>(
                 title(&keys, controls)
             }
             Panel::Patches { title, .. } => {
+                let matching = match score {
+                    Some(_) if hearing_target => " · HEARING TARGET (Enter)".to_string(),
+                    Some(n) => format!(" · match {n}/100"),
+                    None => String::new(),
+                };
                 let flag = if patch_error {
                     " · PATCH ERROR (see terminal)"
                 } else if versions.get(ab_zone).is_some_and(Versions::showing_previous) {
@@ -238,7 +287,7 @@ pub fn run<A: AudioSource>(
                 } else {
                     ""
                 };
-                format!("synth — {title} · octave {} (A = C{}){flag}", keys.octave(), keys.octave())
+                format!("synth — {title} · octave {} (A = C{}){flag}{matching}", keys.octave(), keys.octave())
             }
         };
         let stuttering = stutter.map_or(String::new(), |d| format!("STUTTER {d} · "));
