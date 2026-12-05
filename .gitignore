@@ -2,3 +2,6 @@
 /out
 /.superpowers
 /patches/match.toml
+/.blocks
+/.claude
+/docs/superpowers

@@ -2,6 +2,12 @@
 name = "synth"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "A Minimoog-style subtractive synthesizer, built from first principles to learn how synths work"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/urq/synth"
+readme = "README.md"
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"

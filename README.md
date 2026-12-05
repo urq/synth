@@ -1,0 +1,114 @@
+# synth
+
+A Minimoog-style subtractive synthesizer in Rust, built from first principles to learn how synthesizers work.
+
+It was built in small steps: a sine wave, then the other waveforms and aliasing, mixing, envelopes, filters up to a Moog ladder, modulation, a polyphonic engine with glide, patch files, MIDI, and live playing. Then came distortion, tempo sync and a stutter effect. The code is meant to be read: each module opens with an explanation of the idea it implements. A good place to start is `src/signal.rs`, then `src/osc.rs`.
+
+It runs on macOS.
+
+## Requirements
+
+- macOS
+- Rust 1.88 or newer (`rustup update`)
+
+## Play it
+
+```sh
+cargo run --release --bin synth -- play                        # the playground voice
+cargo run --release --bin synth -- play patches/bass.toml      # a patch file
+```
+
+A window opens with a piano, an oscilloscope and a spectrum analyzer. Keys:
+
+| Key | Does |
+|-----|------|
+| A S D F G H J K | white keys, from C |
+| W E T Y U | black keys |
+| Z / X | octave down / up |
+| Space | all notes off |
+| R | start / stop recording to `out/rec-<time>.wav` |
+| Esc | quit |
+
+**Patch files** hot-reload: edit and save one while it plays and you hear the change. In patch mode you also get:
+
+- **Tab** switches between the current version and the one from before your last save, for A/B comparing.
+- **Hold 1 / 2 / 3 / 4** to stutter at 1/4, 1/8, 1/16 or 1/32 notes, at the tempo set by `--bpm` (default 120). The shortest length held wins.
+
+**The playground voice** has its controls on the keyboard instead:
+
+- 1–5: waveform
+- ↑ / ↓: filter cutoff
+- ← / →: resonance
+- P: envelope
+- L: LFO target
+- O: LFO shape
+- , and .: LFO rate
+- V: a detuned second oscillator
+- N: noise
+- B: band-limiting on or off, to hear aliasing
+
+The terminal prints the full list.
+
+**A MIDI keyboard** is picked up automatically if one is connected. Choose one by name with `--midi-in "part of its name"`. A keyboard with a 5-pin DIN output needs a USB MIDI adapter.
+
+**A keyboard split** plays one patch below a key and another from it up:
+
+```sh
+cargo run --release --bin synth -- play patches/bass.toml --upper patches/lead.toml --split C4 --lower-octave -1
+```
+
+## Patches
+
+Patches are TOML files laid out like the Minimoog's front panel: oscillators, mixer, filter, the two envelopes, modulation, plus a drive section the Minimoog didn't have. Every field is optional. `src/patch.rs` documents them all, and the files in `patches/` are commented examples:
+
+- `bass.toml`, `lead.toml`: the basics
+- `sample_hold.toml`: random stepping filter, the "computer thinking" sound
+- `reese.toml`: two detuned saws churning against each other
+- `glitch_bass.toml`: a tempo-synced, wavefolded wobble bass
+
+## Render to a file
+
+```sh
+cargo run --release --bin synth -- render patches/lead.toml --notes "C4 E4 G4" --dur 2 -o out/chord.wav --plot
+cargo run --release --bin synth -- render patches/bass.toml --midi song.mid -o out/song.wav
+```
+
+## Pages to explore
+
+These are generated into `out/`, which isn't checked in:
+
+```sh
+cargo run --release --example glossary && open out/glossary.html   # sound words, each with sounds and the code behind them
+cargo run --release --example quiz && open out/quiz.html           # ear-training games
+cargo run --example gallery && open out/index.html                 # every rendered example
+```
+
+The numbered examples (`examples/01_sine.rs` onward) are the build steps, and each writes its sounds and plots into `out/`.
+
+## Ear training
+
+`out/quiz.html` has three listening games:
+
+- **What changed?** Two versions of a sound; say which setting was turned, and which way.
+- **Name it.** One sound, four words; pick the one that fits.
+- **Take it apart.** Name each of a sound's six parts: waveform, layer, filter, envelope, movement, drive.
+
+After each answer you see the patch settings that made the sound, and you can hear your guess next to the right answer.
+
+The fourth game, **Match it**, is played live. Edit a patch file until it sounds like a hidden target:
+
+```sh
+cargo run --release --bin synth -- match 1    # targets 1 (one part differs) to 10 (all six)
+```
+
+Each save prints a score out of 100, with hints. Enter in the window switches between hearing the target and your patch.
+
+## Tests
+
+```sh
+cargo test
+```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
