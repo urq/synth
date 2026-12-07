@@ -25,6 +25,7 @@ use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 use crate::engine::{Engine, PreparedPatch};
 use crate::event::NoteEvent;
 use crate::fx::stutter::Stutter;
+use crate::fx::tape::{Tape, TapeMode};
 use crate::live::record::Tap;
 use crate::tempo::Division;
 use crate::zones::Zones;
@@ -51,6 +52,8 @@ pub enum Command {
     },
     /// Engage the stutter at this note length, or let go (`None`).
     Stutter(Option<Division>),
+    /// Engage tape stop or reverse, or let go (`None`).
+    Tape(Option<TapeMode>),
 }
 
 /// The audio thread's ends of every queue between it and the rest of the
@@ -129,6 +132,7 @@ struct Callback<A> {
     source: A,
     q: Queues,
     stutter: Stutter,
+    tape: Tape,
     /// The tempo the effects keep time by.
     bpm: f32,
     /// Patches waiting for the next swap, one slot per zone, so saving two
@@ -144,8 +148,8 @@ impl<A: AudioSource> Callback<A> {
     fn new(source: A, q: Queues, sample_rate: f32, bpm: f32) -> Self {
         let duck_step = 1.0 / (DUCK_S * sample_rate);
         let pending = std::array::from_fn(|_| None);
-        let stutter = Stutter::new(sample_rate);
-        Self { source, q, stutter, bpm, pending, gain: 1.0, duck_step }
+        let (stutter, tape) = (Stutter::new(sample_rate), Tape::new(sample_rate));
+        Self { source, q, stutter, tape, bpm, pending, gain: 1.0, duck_step }
     }
 
     /// Send a patch we're done with to the main thread to be dropped.
@@ -173,6 +177,7 @@ impl<A: AudioSource> Callback<A> {
                     None => self.retire(patch),
                 },
                 Command::Stutter(length) => self.stutter.set(length, self.bpm),
+                Command::Tape(mode) => self.tape.set(mode, self.bpm),
             }
         }
         while let Ok(ev) = self.q.midi.pop() {
@@ -195,7 +200,8 @@ impl<A: AudioSource> Callback<A> {
             } else {
                 self.gain = (self.gain + self.duck_step).min(1.0);
             }
-            let s = self.stutter.process(self.source.next_sample() * self.gain);
+            // Stutter first, so a tape stop slows down a stutter too.
+            let s = self.tape.process(self.stutter.process(self.source.next_sample() * self.gain));
             // Our synth is mono; copy each sample to every speaker channel.
             frame.fill(s);
             // If the window has fallen behind and the scope queue is

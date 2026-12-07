@@ -26,6 +26,7 @@ use std::sync::Arc;
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::engine::PreparedPatch;
+use crate::fx::tape::TapeMode;
 use crate::live::audio::{start_audio, AudioSource, Command, Queues};
 use crate::live::keys::KeyTracker;
 use crate::live::record::Deck;
@@ -106,6 +107,7 @@ pub fn run<A: AudioSource>(
     let queues = Queues { commands: from_main, midi: to_audio_midi, scope: to_scope, retired: to_main, record: tap };
     let (_stream, sample_rate) = start_audio(make, queues, bpm)?;
     let mut stutter: Option<Division> = None;
+    let mut tape: Option<TapeMode> = None;
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
     // One watcher per patch file, in zone order.
@@ -164,6 +166,7 @@ pub fn run<A: AudioSource>(
             println!("Edit and save {} to hear the change.", names.join(" or "));
             println!("Tab: A/B compare with the version from before your last save.");
             println!("Hold 1 / 2 / 3 / 4: stutter at 1/4, 1/8, 1/16, 1/32 ({bpm} BPM). Shortest held wins.");
+            println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
             if target.is_some() {
                 println!("Enter: switch between hearing the target and your patch. Each save is scored.");
             }
@@ -226,6 +229,18 @@ pub fn run<A: AudioSource>(
             if wanted != stutter {
                 stutter = wanted;
                 let _ = to_audio.push(Command::Stutter(wanted));
+            }
+            // 5 and 6 hold the tape effects; reverse wins if both are held.
+            let wanted = if down.contains(&Key::Key6) {
+                Some(TapeMode::Reverse)
+            } else if down.contains(&Key::Key5) {
+                Some(TapeMode::Stop)
+            } else {
+                None
+            };
+            if wanted != tape {
+                tape = wanted;
+                let _ = to_audio.push(Command::Tape(wanted));
             }
         }
 
@@ -291,6 +306,11 @@ pub fn run<A: AudioSource>(
             }
         };
         let stuttering = stutter.map_or(String::new(), |d| format!("STUTTER {d} · "));
+        let stuttering = match tape {
+            Some(TapeMode::Stop) => format!("TAPE STOP · {stuttering}"),
+            Some(TapeMode::Reverse) => format!("REVERSE · {stuttering}"),
+            None => stuttering,
+        };
         window.set_title(&format!("{}{stuttering}{status}", if deck.is_recording() { "● REC · " } else { "" }));
         draw_keyboard(&mut pixels, &down);
         scope.drain(&mut from_audio);

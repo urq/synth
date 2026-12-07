@@ -203,6 +203,13 @@ pub trait SignalExt: Signal + Sized {
         }
     }
 
+    /// Tape stop or reverse on a schedule: at each `(seconds, mode)` that mode
+    /// engages, or lets go for `None`. For demos and renders; live play
+    /// drives a [`crate::fx::tape::Tape`] from the keys.
+    fn tape(self, schedule: &[(f32, Option<crate::fx::tape::TapeMode>)]) -> crate::fx::tape::Taped<Self> {
+        crate::fx::tape::Taped { input: self, tape: None, schedule: schedule.to_vec(), next_change: 0, samples: 0 }
+    }
+
     /// Erase the concrete type, so differently-built signals can be stored
     /// side by side (in a `Vec`, or chosen at runtime from a patch file).
     fn boxed(self) -> Box<dyn Signal>

@@ -7,3 +7,4 @@
 //! alike.
 
 pub mod stutter;
+pub mod tape;

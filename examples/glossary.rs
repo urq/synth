@@ -21,6 +21,7 @@ use std::path::Path;
 
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
+use synth::fx::tape::TapeMode;
 use synth::lfo::{lfo, LfoShape};
 use synth::noise::white_noise;
 use synth::osc::{osc, saw, sine, square, transpose, triangle, Waveform};
@@ -990,6 +991,103 @@ fn groups() -> Vec<Group> {
                                 (1.875, Some(div(1, 32))),
                                 (2.0, None)
                             ]),
+                        Play::Each(0.8)
+                    ),
+                ],
+            },
+            Term {
+                name: "tape stop",
+                means: "The sound slows to a halt, like cutting the power to a tape machine or stopping a turntable \
+                        by hand. Speed and pitch fall together, slowly at first and then plunging, because a \
+                        recording played slower stretches every wave lower. A classic way to end a phrase or stop \
+                        the music dead before a drop.",
+                listen: "The riff with a tape stop on beat 4 of bar 1 (the stop takes one beat, then silence until \
+                         the second bar comes back in), then a stop at the end of bar 2, holding to the end.",
+                notes: &[
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("C2", 0.25),
+                    ("A1", 0.25),
+                    ("E2", 0.25),
+                    ("A1", 0.25),
+                    ("G1", 0.25),
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("C2", 0.25),
+                    ("A1", 0.25),
+                    ("E2", 0.25),
+                    ("D2", 0.25),
+                    ("C2", 0.25),
+                    ("G1", 0.25),
+                ],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "a tape stop on beat 4",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(adsr(0.002, 0.15, 0.0, 0.05).scale(2500.0).offset(200.0), 0.5)
+                            .mul(adsr(0.002, 0.2, 0.5, 0.05))
+                            .tape(&[(1.5, Some(TapeMode::Stop)), (2.0, None)]),
+                        Play::Each(0.8)
+                    ),
+                    sound!(
+                        "stopping at the end",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(adsr(0.002, 0.15, 0.0, 0.05).scale(2500.0).offset(200.0), 0.5)
+                            .mul(adsr(0.002, 0.2, 0.5, 0.05))
+                            .tape(&[(3.5, Some(TapeMode::Stop))]),
+                        Play::Each(0.8)
+                    ),
+                ],
+            },
+            Term {
+                name: "reverse",
+                means: "Recorded sound played backwards. Every fade becomes a swell: a pluck's decay turns into a \
+                        rising whoosh that cuts off sharply where the hit used to be. Reversing the last beat for a \
+                        moment is a quick glitch fill.",
+                listen: "The riff with its third beat played backwards on beat 4, then the whole second half of bar 2 \
+                         reversed (the same beat twice). Each note now swells in and stops dead.",
+                notes: &[
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("C2", 0.25),
+                    ("A1", 0.25),
+                    ("E2", 0.25),
+                    ("A1", 0.25),
+                    ("G1", 0.25),
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("A1", 0.25),
+                    ("C2", 0.25),
+                    ("A1", 0.25),
+                    ("E2", 0.25),
+                    ("D2", 0.25),
+                    ("C2", 0.25),
+                    ("G1", 0.25),
+                ],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!(
+                        "beat 3 backwards, on beat 4",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(adsr(0.002, 0.15, 0.0, 0.05).scale(2500.0).offset(200.0), 0.5)
+                            .mul(adsr(0.002, 0.2, 0.5, 0.05))
+                            .tape(&[(1.5, Some(TapeMode::Reverse)), (2.0, None)]),
+                        Play::Each(0.8)
+                    ),
+                    sound!(
+                        "beat 2 of bar 2, backwards twice",
+                        saw(note())
+                            .mix(saw(note().scale(1.0116)), 0.5)
+                            .ladder(adsr(0.002, 0.15, 0.0, 0.05).scale(2500.0).offset(200.0), 0.5)
+                            .mul(adsr(0.002, 0.2, 0.5, 0.05))
+                            .tape(&[(3.0, Some(TapeMode::Reverse))]),
                         Play::Each(0.8)
                     ),
                 ],
