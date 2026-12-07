@@ -58,6 +58,10 @@ enum Command {
         /// (e.g. an LFO with sync = "1/8").
         #[arg(long, default_value_t = 120.0)]
         bpm: f32,
+        /// An effects file (TOML) holding the gate's step-grid rhythm: loaded,
+        /// saved on every grid edit, and created if it doesn't exist.
+        #[arg(long, requires = "patch")]
+        fx: Option<PathBuf>,
     },
     /// Ear training: edit a patch file until it sounds like a hidden target.
     /// Each save is scored out of 100 with hints; Enter in the window
@@ -119,7 +123,7 @@ fn main() -> anyhow::Result<()> {
                 bpm,
             )
         }
-        Command::Play { patch: Some(path), upper: None, midi_in, bpm, .. } => {
+        Command::Play { patch: Some(path), upper: None, midi_in, bpm, fx, .. } => {
             let patch = load_patch(&path)?;
             println!("Playing {} ({}).", path.display(), mode(&patch));
             let title = format!("{} · {bpm} BPM", file_name(&path));
@@ -131,7 +135,7 @@ fn main() -> anyhow::Result<()> {
                     engine.set_tempo(bpm);
                     engine
                 },
-                Panel::Patches { files: vec![path], title, target: None },
+                Panel::Patches { files: vec![path], title, target: None, fx },
                 midi_in.as_deref(),
                 bpm,
             )
@@ -144,6 +148,7 @@ fn main() -> anyhow::Result<()> {
             upper_octave,
             midi_in,
             bpm,
+            fx,
         } => {
             let split_key =
                 key_from_name(&split).with_context(|| format!("--split {split:?} isn't a note name like C4 or F#3"))?;
@@ -161,7 +166,7 @@ fn main() -> anyhow::Result<()> {
                     zones.set_tempo(bpm);
                     zones
                 },
-                Panel::Patches { files: vec![lower_path, upper_path], title, target: None },
+                Panel::Patches { files: vec![lower_path, upper_path], title, target: None, fx },
                 midi_in.as_deref(),
                 bpm,
             )
@@ -219,7 +224,7 @@ fn play_match(number: usize, file: &Path, reset: bool, reveal: bool, midi_in: Op
     let title = format!("match target {number} · {}", file_name(file));
     live::run(
         move |rate| Engine::new(PreparedPatch::new(&patch), rate),
-        Panel::Patches { files: vec![file.to_owned()], title, target: Some(target.sketch.patch()) },
+        Panel::Patches { files: vec![file.to_owned()], title, target: Some(Box::new(target.sketch.patch())), fx: None },
         midi_in.as_deref(),
         120.0,
     )

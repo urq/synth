@@ -10,6 +10,7 @@
 //!   analyzer (see [`spectrum`]).
 
 pub mod audio;
+pub mod grid;
 pub mod keys;
 pub mod midi_in;
 pub mod player;
@@ -19,17 +20,20 @@ pub mod scope;
 pub mod spectrum;
 pub mod voice;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Instant;
 
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::engine::PreparedPatch;
 use crate::fx::gate::Pattern;
+use crate::fx::settings::FxSettings;
 use crate::fx::tape::TapeMode;
 use crate::fx::FxChange;
 use crate::live::audio::{start_audio, AudioSource, Command, Queues};
+use crate::live::grid::StepGrid;
 use crate::live::keys::KeyTracker;
 use crate::live::record::Deck;
 use crate::live::reload::Versions;
@@ -52,9 +56,9 @@ const SCOPE_BOTTOM: usize = 360;
 const EVENT_QUEUE: usize = 1024;
 /// The stutter keys and the note length each holds, longest first.
 const STUTTER_KEYS: [(Key, u32); 4] = [(Key::Key1, 4), (Key::Key2, 8), (Key::Key3, 16), (Key::Key4, 32)];
-/// The gate keys and the rhythm each holds, in sixteenths: straight chops,
-/// and the 3-3-2 rhythm. If both are held, the later one in the list wins.
-const GATE_KEYS: [(Key, &str); 2] = [(Key::Key7, "xxxxxxxxxxxxxxxx"), (Key::Key8, "x..x..x.x..x.x..")];
+/// Key 8's gate rhythm, in sixteenths: the 3-3-2, a fixed reference next to
+/// key 7, which plays whatever the step grid holds.
+const GATE_ALT: &str = "x..x..x.x..x.x..";
 /// Replaced patches on their way back to be dropped; see [`audio`].
 const RETIRED_QUEUE: usize = 16;
 /// About 0.7 s of samples at 48 kHz: plenty of slack for the window, which
@@ -69,6 +73,8 @@ const BLACK: u32 = 0x333333;
 const LIT: u32 = 0x4a90e2;
 const TRACE: u32 = 0x7ed321;
 const GRID: u32 = 0x3a3a3a;
+/// Every other beat's squares in the step grid, so the beats are easy to count.
+const PANEL_ALT: u32 = 0x363636;
 
 /// What the window is playing, which decides what it shows.
 pub enum Panel {
@@ -83,7 +89,11 @@ pub enum Panel {
     /// With a `target` (from `synth match`), each save of the first file is
     /// scored against the target (see [`crate::quiz::score`]), and Enter
     /// switches between hearing the target and hearing the file.
-    Patches { files: Vec<PathBuf>, title: String, target: Option<Patch> },
+    ///
+    /// With an `fx` file (see [`crate::fx::settings`]), the step grid's gate
+    /// pattern is loaded from it, saved to it on every edit, and reloaded
+    /// when the file is saved elsewhere.
+    Patches { files: Vec<PathBuf>, title: String, target: Option<Box<Patch>>, fx: Option<PathBuf> },
 }
 
 /// Open the window and play `make`'s source from the computer keyboard, and
@@ -113,12 +123,22 @@ pub fn run<A: AudioSource>(
     let (_stream, sample_rate) = start_audio(make, queues, bpm)?;
     let mut stutter: Option<Division> = None;
     let mut tape: Option<TapeMode> = None;
-    let gate_patterns: Vec<(Key, Pattern)> = GATE_KEYS
-        .iter()
-        .map(|&(key, text)| Pattern::parse(text, div(1, 16)).map(|p| (key, p)))
-        .collect::<Result<_, _>>()
-        .map_err(anyhow::Error::msg)?;
-    let mut gate: Option<Pattern> = None;
+    // The gate: key 7 plays the step grid's pattern, key 8 the fixed 3-3-2.
+    // `gate` is the key sounding, and `gate_started` when the gate began,
+    // to place the grid's playhead.
+    let fx_file = match &panel {
+        Panel::Patches { fx, .. } => fx.clone(),
+        Panel::Playground(_) => None,
+    };
+    let mut fx_settings = match &fx_file {
+        Some(path) => load_or_create_fx(path)?,
+        None => FxSettings::default(),
+    };
+    let mut grid = StepGrid::new(&fx_settings.gate.pattern, fx_settings.gate.step);
+    let alt_gate = Pattern::parse(GATE_ALT, div(1, 16)).map_err(anyhow::Error::msg)?;
+    let fx_changes = fx_file.as_deref().map(reload::watch).transpose()?;
+    let mut gate: Option<Key> = None;
+    let mut gate_started = Instant::now();
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
     // One watcher per patch file, in zone order.
@@ -145,7 +165,7 @@ pub fn run<A: AudioSource>(
     // Match mode: the target, the latest score, and whether Enter has
     // switched to hearing the target.
     let target = match &panel {
-        Panel::Patches { target, .. } => target.clone(),
+        Panel::Patches { target, .. } => target.as_deref().cloned(),
         Panel::Playground(_) => None,
     };
     let score_against = |patch: &Patch, target: &Patch| {
@@ -178,7 +198,12 @@ pub fn run<A: AudioSource>(
             println!("Tab: A/B compare with the version from before your last save.");
             println!("Hold 1 / 2 / 3 / 4: stutter at 1/4, 1/8, 1/16, 1/32 ({bpm} BPM). Shortest held wins.");
             println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
-            println!("Hold 7: gate in straight sixteenths. Hold 8: gate in a 3-3-2 rhythm.");
+            println!("Hold 7: gate with the step grid's rhythm; click its squares (top of the window) to edit it.");
+            println!("        Each click cycles a square: rest → pulse → hold. Hold 8: gate in a fixed 3-3-2.");
+            match &fx_file {
+                Some(path) => println!("The grid saves to {}, and picks up edits to it.", path.display()),
+                None => println!("Add --fx fx.toml to keep the grid's rhythm in a file."),
+            }
             if target.is_some() {
                 println!("Enter: switch between hearing the target and your patch. Each save is scored.");
             }
@@ -254,10 +279,61 @@ pub fn run<A: AudioSource>(
                 tape = wanted;
                 let _ = to_audio.push(Command::Fx(FxChange::Tape(wanted)));
             }
-            let wanted = gate_patterns.iter().rev().find(|(k, _)| down.contains(k)).map(|&(_, p)| p);
+            // The effects file was saved: reload the grid from it. (Saving
+            // it ourselves after a click comes back here too, unchanged.)
+            if let Some(changes) = &fx_changes
+                && changes.try_recv().is_ok()
+                && let Some(path) = &fx_file
+            {
+                match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| FxSettings::from_toml(&t)) {
+                    Ok(s) if s == fx_settings => {}
+                    Ok(s) => {
+                        grid = StepGrid::new(&s.gate.pattern, s.gate.step);
+                        fx_settings = s;
+                        println!("reloaded {}: gate {}", path.display(), grid.text());
+                        if gate == Some(Key::Key7) {
+                            let _ = to_audio.push(Command::Fx(FxChange::Gate(Some(grid.pattern()))));
+                        }
+                    }
+                    Err(e) => eprintln!("{} not reloaded:\n{e}", path.display()),
+                }
+            }
+
+            // A fresh click on the grid edits a square, heard straight away
+            // if key 7 is held, and saved to the effects file if there is one.
+            let mouse_down = window.get_mouse_down(MouseButton::Left);
+            if mouse_down
+                && !mouse_was_down
+                && let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard)
+                && (0.0..GRID_H as f32).contains(&y)
+                && x >= 0.0
+            {
+                let n = grid.cells().len();
+                grid.click((x as usize * n / WIDTH).min(n - 1));
+                fx_settings.gate.pattern = grid.text();
+                if gate == Some(Key::Key7) {
+                    let _ = to_audio.push(Command::Fx(FxChange::Gate(Some(grid.pattern()))));
+                }
+                match &fx_file {
+                    Some(path) => {
+                        if let Err(e) = std::fs::write(path, fx_settings.to_toml()) {
+                            eprintln!("couldn't save {}: {e}", path.display());
+                        }
+                    }
+                    None => println!("gate pattern = \"{}\"", grid.text()),
+                }
+            }
+            mouse_was_down = mouse_down;
+
+            // 8 wins over 7 if both are held.
+            let wanted = [Key::Key8, Key::Key7].into_iter().find(|k| down.contains(k));
             if wanted != gate {
+                if gate.is_none() {
+                    gate_started = Instant::now();
+                }
                 gate = wanted;
-                let _ = to_audio.push(Command::Fx(FxChange::Gate(wanted)));
+                let pattern = wanted.map(|k| if k == Key::Key8 { alt_gate } else { grid.pattern() });
+                let _ = to_audio.push(Command::Fx(FxChange::Gate(pattern)));
             }
         }
 
@@ -328,8 +404,21 @@ pub fn run<A: AudioSource>(
             Some(TapeMode::Reverse) => format!("REVERSE · {stuttering}"),
             None => stuttering,
         };
-        let stuttering = if gate.is_some() { format!("GATE · {stuttering}") } else { stuttering };
+        let stuttering = match gate {
+            Some(Key::Key8) => format!("GATE 3-3-2 · {stuttering}"),
+            Some(_) => format!("GATE {} · {stuttering}", grid.text()),
+            None => stuttering,
+        };
         window.set_title(&format!("{}{stuttering}{status}", if deck.is_recording() { "● REC · " } else { "" }));
+        if let Panel::Patches { .. } = &panel {
+            // The playhead: which step the gate is on, counted from when it
+            // started at the tempo (shown while key 7 plays the grid).
+            let playhead = (gate == Some(Key::Key7)).then(|| {
+                let step_s = fx_settings.gate.step.seconds(bpm);
+                (gate_started.elapsed().as_secs_f32() / step_s) as usize % grid.cells().len()
+            });
+            draw_grid(&mut pixels, grid.cells(), playhead);
+        }
         draw_keyboard(&mut pixels, &down);
         scope.drain(&mut from_audio);
         draw_scope(&mut pixels, scope.sweep());
@@ -461,6 +550,54 @@ fn button_at(x: f32, y: f32) -> Option<usize> {
     }
     let i = (x / (WIDTH as f32 / WAVES.len() as f32)) as usize;
     (i < WAVES.len()).then_some(i)
+}
+
+/// Read the effects file, or create it with the defaults if it's missing.
+fn load_or_create_fx(path: &Path) -> anyhow::Result<FxSettings> {
+    if !path.exists() {
+        let defaults = FxSettings::default();
+        std::fs::write(path, defaults.to_toml())?;
+        println!("Wrote {} (default effect settings).", path.display());
+        return Ok(defaults);
+    }
+    let text = std::fs::read_to_string(path)?;
+    FxSettings::from_toml(&text).map_err(|e| anyhow::anyhow!("in {}: {e}", path.display()))
+}
+
+/// Height of the step grid at the top of the window in patch mode (where
+/// the playground has its waveform buttons).
+const GRID_H: usize = BUTTONS_H;
+
+/// The gate's step grid: one square per step. A pulse is a lit bar that
+/// stops a quarter of a step early, as the sound does, with a tick at its
+/// start; a held step joins the bar before it; a rest is empty. Beats
+/// alternate in shade, and the playhead's square is highlighted.
+fn draw_grid(pixels: &mut [u32], cells: &[char], playhead: Option<usize>) {
+    let n = cells.len();
+    let (top, bottom) = (8, GRID_H - 4);
+    for (i, &c) in cells.iter().enumerate() {
+        let (x0, x1) = (i * WIDTH / n + 2, (i + 1) * WIDTH / n);
+        let here = playhead == Some(i);
+        let slot = if here {
+            GRID
+        } else if (i / 4) % 2 == 0 {
+            PANEL
+        } else {
+            PANEL_ALT
+        };
+        fill(pixels, x0, x1 - 2, top, bottom, slot);
+        if c == '.' {
+            continue;
+        }
+        let ink = if here { WHITE } else { LIT };
+        // Held into the next square: run right through the gap to it.
+        let right = if cells.get(i + 1) == Some(&'-') { x1 + 2 } else { x1 - 2 - (x1 - x0) / 4 };
+        let left = if c == '-' { x0 - 2 } else { x0 };
+        fill(pixels, left, right, top + 12, bottom - 12, ink);
+        if c == 'x' {
+            fill(pixels, x0, x0 + 3, top, bottom, ink);
+        }
+    }
 }
 
 /// Fill a rectangle, clipped to the window.

@@ -7,6 +7,7 @@
 //! alike.
 
 pub mod gate;
+pub mod settings;
 pub mod stutter;
 pub mod tape;
 
