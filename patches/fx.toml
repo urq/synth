@@ -1,0 +1,7 @@
+# Effect settings for `synth play --fx`. The play window's step grid saves
+# here; edits to this file are picked up while it plays.
+#   pattern: x starts a pulse, - holds it through the step, . is a rest
+
+[gate]
+step = "1/16"
+pattern = "xxx-xxx-xxx-xxx-"

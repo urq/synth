@@ -202,7 +202,7 @@ pub fn run<A: AudioSource>(
             println!("        Each click cycles a square: rest → pulse → hold. Hold 8: gate in a fixed 3-3-2.");
             match &fx_file {
                 Some(path) => println!("The grid saves to {}, and picks up edits to it.", path.display()),
-                None => println!("Add --fx fx.toml to keep the grid's rhythm in a file."),
+                None => println!("Add --fx patches/fx.toml to keep the grid's rhythm in a file."),
             }
             if target.is_some() {
                 println!("Enter: switch between hearing the target and your patch. Each save is scored.");
