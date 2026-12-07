@@ -203,6 +203,13 @@ pub trait SignalExt: Signal + Sized {
         }
     }
 
+    /// Gate on a schedule: at each `(seconds, pattern)` the gate starts that
+    /// rhythm, or stops for `None`. For demos and renders; live play drives
+    /// a [`crate::fx::gate::Gate`] from the keys.
+    fn gate(self, schedule: &[(f32, Option<crate::fx::gate::Pattern>)]) -> crate::fx::gate::Gated<Self> {
+        crate::fx::gate::Gated { input: self, gate: None, schedule: schedule.to_vec(), next_change: 0, samples: 0 }
+    }
+
     /// Tape stop or reverse on a schedule: at each `(seconds, mode)` that mode
     /// engages, or lets go for `None`. For demos and renders; live play
     /// drives a [`crate::fx::tape::Tape`] from the keys.

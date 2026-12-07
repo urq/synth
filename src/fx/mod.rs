@@ -6,5 +6,6 @@
 //! sample-in, sample-out processing, so it works on live play and renders
 //! alike.
 
+pub mod gate;
 pub mod stutter;
 pub mod tape;

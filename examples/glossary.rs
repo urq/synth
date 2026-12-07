@@ -21,6 +21,7 @@ use std::path::Path;
 
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
+use synth::fx::gate::Pattern;
 use synth::fx::tape::TapeMode;
 use synth::lfo::{lfo, LfoShape};
 use synth::noise::white_noise;
@@ -1089,6 +1090,47 @@ fn groups() -> Vec<Group> {
                             .mul(adsr(0.002, 0.2, 0.5, 0.05))
                             .tape(&[(3.0, Some(TapeMode::Reverse))]),
                         Play::Each(0.8)
+                    ),
+                ],
+            },
+            Term {
+                name: "gate / trance gate",
+                means: "The sound switched on and off in a repeating rhythm locked to the tempo, turning one long \
+                        held note or chord into a rhythmic part. The chopped pads of trance, and a staple of glitch \
+                        bass. Written as a pattern of steps: x starts a pulse, - holds it, . is a rest.",
+                listen: "One note held for two bars at 120 BPM: plain, then chopped into straight sixteenths, then \
+                         the 3-3-2 rhythm, then a pattern mixing short chops with held pulses.",
+                notes: &[("A2", 4.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("held, no gate", saw(note())
+                            .mix(saw(note().scale(1.006)), 0.5)
+                            .ladder(900.0, 0.3)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))),
+                    sound!(
+                        "straight sixteenths",
+                        saw(note())
+                            .mix(saw(note().scale(1.006)), 0.5)
+                            .ladder(900.0, 0.3)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))
+                            .gate(&[(0.0, Pattern::parse("xxxxxxxxxxxxxxxx", div(1, 16)).ok())])
+                    ),
+                    sound!(
+                        "3-3-2",
+                        saw(note())
+                            .mix(saw(note().scale(1.006)), 0.5)
+                            .ladder(900.0, 0.3)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))
+                            .gate(&[(0.0, Pattern::parse("x..x..x.x..x.x..", div(1, 16)).ok())])
+                    ),
+                    sound!(
+                        "chops and held pulses",
+                        saw(note())
+                            .mix(saw(note().scale(1.006)), 0.5)
+                            .ladder(900.0, 0.3)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.2))
+                            .gate(&[(0.0, Pattern::parse("x-x.x--.xx.x-x.x", div(1, 16)).ok())])
                     ),
                 ],
             },

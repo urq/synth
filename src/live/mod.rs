@@ -26,6 +26,7 @@ use std::sync::Arc;
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::engine::PreparedPatch;
+use crate::fx::gate::Pattern;
 use crate::fx::tape::TapeMode;
 use crate::live::audio::{start_audio, AudioSource, Command, Queues};
 use crate::live::keys::KeyTracker;
@@ -50,6 +51,9 @@ const SCOPE_BOTTOM: usize = 360;
 const EVENT_QUEUE: usize = 1024;
 /// The stutter keys and the note length each holds, longest first.
 const STUTTER_KEYS: [(Key, u32); 4] = [(Key::Key1, 4), (Key::Key2, 8), (Key::Key3, 16), (Key::Key4, 32)];
+/// The gate keys and the rhythm each holds, in sixteenths: straight chops,
+/// and the 3-3-2 rhythm. If both are held, the later one in the list wins.
+const GATE_KEYS: [(Key, &str); 2] = [(Key::Key7, "xxxxxxxxxxxxxxxx"), (Key::Key8, "x..x..x.x..x.x..")];
 /// Replaced patches on their way back to be dropped; see [`audio`].
 const RETIRED_QUEUE: usize = 16;
 /// About 0.7 s of samples at 48 kHz: plenty of slack for the window, which
@@ -108,6 +112,12 @@ pub fn run<A: AudioSource>(
     let (_stream, sample_rate) = start_audio(make, queues, bpm)?;
     let mut stutter: Option<Division> = None;
     let mut tape: Option<TapeMode> = None;
+    let gate_patterns: Vec<(Key, Pattern)> = GATE_KEYS
+        .iter()
+        .map(|&(key, text)| Pattern::parse(text, div(1, 16)).map(|p| (key, p)))
+        .collect::<Result<_, _>>()
+        .map_err(anyhow::Error::msg)?;
+    let mut gate: Option<Pattern> = None;
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
     // One watcher per patch file, in zone order.
@@ -167,6 +177,7 @@ pub fn run<A: AudioSource>(
             println!("Tab: A/B compare with the version from before your last save.");
             println!("Hold 1 / 2 / 3 / 4: stutter at 1/4, 1/8, 1/16, 1/32 ({bpm} BPM). Shortest held wins.");
             println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
+            println!("Hold 7: gate in straight sixteenths. Hold 8: gate in a 3-3-2 rhythm.");
             if target.is_some() {
                 println!("Enter: switch between hearing the target and your patch. Each save is scored.");
             }
@@ -242,6 +253,11 @@ pub fn run<A: AudioSource>(
                 tape = wanted;
                 let _ = to_audio.push(Command::Tape(wanted));
             }
+            let wanted = gate_patterns.iter().rev().find(|(k, _)| down.contains(k)).map(|&(_, p)| p);
+            if wanted != gate {
+                gate = wanted;
+                let _ = to_audio.push(Command::Gate(wanted));
+            }
         }
 
         // Tab swaps to the other remembered version of the last-saved patch.
@@ -311,6 +327,7 @@ pub fn run<A: AudioSource>(
             Some(TapeMode::Reverse) => format!("REVERSE · {stuttering}"),
             None => stuttering,
         };
+        let stuttering = if gate.is_some() { format!("GATE · {stuttering}") } else { stuttering };
         window.set_title(&format!("{}{stuttering}{status}", if deck.is_recording() { "● REC · " } else { "" }));
         draw_keyboard(&mut pixels, &down);
         scope.drain(&mut from_audio);
