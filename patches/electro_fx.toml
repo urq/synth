@@ -1,0 +1,20 @@
+# French electro effects: the whole mix distorted together, then pumping
+# on every beat. Pair it with a patch and play chords:
+#   cargo run --release --bin synth -- play patches/lead.toml --fx patches/electro_fx.toml
+# Hold 9 to hear it without the drive, 0 without the pump.
+#   drive shape: off, soft, hard or fold, distorting the whole mix
+#   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover
+#   pattern: x starts a pulse, - holds it through the step, . is a rest
+
+[drive]
+shape = "soft"
+amount = 4
+
+[pump]
+rate = "1/4"
+depth = 0.8
+release = 0.6
+
+[gate]
+step = "1/16"
+pattern = "xxxxxxxxxxxxxxxx"

@@ -158,7 +158,10 @@ impl<A: AudioSource> Callback<A> {
     fn fill(&mut self, data: &mut [f32], channels: usize) {
         while let Ok(command) = self.q.commands.pop() {
             match command {
-                Command::Note(ev) => self.source.handle(ev),
+                Command::Note(ev) => {
+                    self.source.handle(ev);
+                    self.fx.note(ev);
+                }
                 // A newer patch replaces one still waiting for the same zone.
                 Command::Patch { zone, patch } => match self.pending.get_mut(zone) {
                     Some(slot) => {
@@ -173,6 +176,7 @@ impl<A: AudioSource> Callback<A> {
         }
         while let Ok(ev) = self.q.midi.pop() {
             self.source.handle(ev);
+            self.fx.note(ev);
         }
         for frame in data.chunks_mut(channels) {
             if self.pending.iter().any(Option::is_some) {

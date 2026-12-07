@@ -143,6 +143,9 @@ pub fn run<A: AudioSource>(
     // Bus drive comes from the effects file; holding 9 bypasses it.
     let mut drive_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Drive(fx_settings.drive)));
+    // The pump too; holding 0 bypasses it.
+    let mut pump_bypassed = false;
+    let _ = to_audio.push(Command::Fx(FxChange::Pump(fx_settings.pump)));
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
     // One watcher per patch file, in zone order.
@@ -204,6 +207,12 @@ pub fn run<A: AudioSource>(
             println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
             if fx_settings.drive.shape != crate::patch::DriveShape::Off {
                 println!("Bus drive is on (from the effects file). Hold 9 to hear without it.");
+            }
+            if fx_settings.pump.is_on() {
+                println!(
+                    "The pump is on (from the effects file): every {} at {bpm} BPM, counting from your first note. Hold 0 to hear without it.",
+                    fx_settings.pump.rate
+                );
             }
             println!("Hold 7: gate with the step grid's rhythm; click its squares (top of the window) to edit it.");
             println!("        Each click cycles a square: rest → pulse → hold. Hold 8: gate in a fixed 3-3-2.");
@@ -298,6 +307,8 @@ pub fn run<A: AudioSource>(
                         if !drive_bypassed {
                             let _ = to_audio.push(Command::Fx(FxChange::Drive(s.drive)));
                         }
+                        let pump = if pump_bypassed { s.pump.off() } else { s.pump };
+                        let _ = to_audio.push(Command::Fx(FxChange::Pump(pump)));
                         grid = StepGrid::new(&s.gate.pattern, s.gate.step);
                         fx_settings = s;
                         let d = fx_settings.drive;
@@ -348,6 +359,15 @@ pub fn run<A: AudioSource>(
                 drive_bypassed = bypass;
                 let drive = if bypass { DriveSettings::OFF } else { fx_settings.drive };
                 let _ = to_audio.push(Command::Fx(FxChange::Drive(drive)));
+            }
+
+            // Holding 0 bypasses the pump. It keeps counting while
+            // bypassed, so letting go lands back on the beat.
+            let bypass = down.contains(&Key::Key0);
+            if bypass != pump_bypassed {
+                pump_bypassed = bypass;
+                let pump = if bypass { fx_settings.pump.off() } else { fx_settings.pump };
+                let _ = to_audio.push(Command::Fx(FxChange::Pump(pump)));
             }
 
             // 8 wins over 7 if both are held.
@@ -433,6 +453,11 @@ pub fn run<A: AudioSource>(
         let stuttering = match (driving, drive_bypassed) {
             (true, true) => format!("DRIVE BYPASSED (9) · {stuttering}"),
             (true, false) => format!("BUS DRIVE · {stuttering}"),
+            _ => stuttering,
+        };
+        let stuttering = match (fx_settings.pump.is_on(), pump_bypassed) {
+            (true, true) => format!("PUMP BYPASSED (0) · {stuttering}"),
+            (true, false) => format!("PUMP · {stuttering}"),
             _ => stuttering,
         };
         let stuttering = match gate {

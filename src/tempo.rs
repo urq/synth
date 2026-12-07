@@ -42,6 +42,9 @@ pub fn div(num: u32, den: u32) -> Division {
 }
 
 impl Division {
+    /// A quarter note: one beat.
+    pub const QUARTER: Division = Division { num: 1, den: 4, feel: Feel::Straight };
+
     /// The triplet version: two thirds as long.
     pub fn triplet(self) -> Self {
         Self { feel: Feel::Triplet, ..self }

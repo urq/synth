@@ -85,6 +85,7 @@ pub fn render_with_fx(
         let t = i as f32 / rate;
         while let Some(e) = pending.next_if(|e| e.time_s <= t) {
             engine.handle(e.event);
+            fx.note(e.event);
         }
         while let Some(&(_, change)) = changes.next_if(|c| c.0 <= t) {
             fx.apply(change);

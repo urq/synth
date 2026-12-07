@@ -210,6 +210,12 @@ pub trait SignalExt: Signal + Sized {
         crate::fx::gate::Gated { input: self, gate: None, schedule: schedule.to_vec(), next_change: 0, samples: 0 }
     }
 
+    /// A sidechain pump running from the first sample. For demos and
+    /// renders; live play takes its pump from the effects file.
+    fn pump(self, settings: crate::fx::pump::PumpSettings) -> crate::fx::pump::Pumped<Self> {
+        crate::fx::pump::Pumped { input: self, pump: None, settings }
+    }
+
     /// Tape stop or reverse on a schedule: at each `(seconds, mode)` that mode
     /// engages, or lets go for `None`. For demos and renders; live play
     /// drives a [`crate::fx::tape::Tape`] from the keys.

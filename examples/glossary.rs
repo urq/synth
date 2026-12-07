@@ -22,6 +22,7 @@ use std::path::Path;
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
 use synth::fx::gate::Pattern;
+use synth::fx::pump::PumpSettings;
 use synth::fx::tape::TapeMode;
 use synth::lfo::{lfo, LfoShape};
 use synth::noise::white_noise;
@@ -1185,6 +1186,64 @@ fn groups() -> Vec<Group> {
                             .ladder(900.0, 0.3)
                             .mul(adsr(0.01, 0.0, 1.0, 0.2))
                             .gate(&[(0.0, Pattern::parse("x-x.x--.xx.x-x.x", div(1, 16)).ok())])
+                    ),
+                ],
+            },
+            Term {
+                name: "sidechain pump",
+                means: "The whole mix ducking down and swelling back on every beat. In a track, a compressor on \
+                        the mix is triggered by the kick drum (fed into its 'sidechain'), so each kick pushes \
+                        everything else down; pushed hard, the music audibly breathes in and out. A signature of \
+                        French house and electro. Depth is how far it ducks; release is how long it takes to come \
+                        back.",
+                listen: "A held C major chord for two bars at 120 BPM: steady; pumping on every beat; pumping \
+                         twice a beat with a tight release; breathing (deep, slow to recover); and the chord \
+                         distorted together, then pumped: the French electro combination.",
+                notes: &[("C3", 4.0)],
+                tail_s: 0.3,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("steady", saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!(
+                        "every beat: depth 0.8, release 0.6",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                            .pump(PumpSettings { rate: div(1, 4), depth: 0.8, release: 0.6 })
+                    ),
+                    sound!(
+                        "eighths, tight: release 0.25",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                            .pump(PumpSettings { rate: div(1, 8), depth: 0.8, release: 0.25 })
+                    ),
+                    sound!(
+                        "breathing: depth 0.9, release 0.95",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                            .pump(PumpSettings { rate: div(1, 4), depth: 0.9, release: 0.95 })
+                    ),
+                    sound!(
+                        "driven together, then pumped",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1)
+                            .scale(4.0)
+                            .soft_clip()
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                            .pump(PumpSettings { rate: div(1, 4), depth: 0.8, release: 0.6 })
                     ),
                 ],
             },

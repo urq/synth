@@ -36,6 +36,7 @@ A window opens with a piano, an oscilloscope and a spectrum analyzer. Keys:
 - **Hold 5** for a tape stop, slowing to a halt over one beat, and **6** to play the last beat in reverse.
 - **Hold 7** to gate the sound with the rhythm in the **step grid** at the top of the window. Click a square to cycle it through rest, pulse and hold; the change is heard on the gate's next pass. **Hold 8** for a fixed 3-3-2 rhythm to compare against. Add `--fx patches/fx.toml` to keep the grid's rhythm in a file: every edit is saved there, and edits to the file show up in the grid.
 - **Bus drive** distorts the whole mix at once, so the notes of a chord grind against each other. Switch it on in the effects file (`[drive] shape = "soft"`, `amount = 4`), and **hold 9** to hear the sound without it.
+- **The sidechain pump** ducks the whole mix on every beat and lets it swell back, the breathing sound of French house and electro. Set `[pump] depth` in the effects file (0.8 is classic) and **hold 0** to hear without it. It counts its beats from your first note after a silence. `patches/electro_fx.toml` switches on both drive and pump: try it with `patches/lead.toml` and play chords.
 
 To hear all of these performed on the glitch bass patch, render the demo: `cargo run --release --example glitch_demo`, which writes `out/glitch/glitch_demo.wav`.
 
