@@ -806,6 +806,60 @@ fn groups() -> Vec<Group> {
                 ],
             },
             Term {
+                name: "bus drive / intermodulation",
+                means: "Distorting several notes together, through one shaper, instead of each note on its own. \
+                        The distortion then also makes new tones at the sums and differences of the notes' \
+                        frequencies (intermodulation). A fifth's new tones line up with the chord; a full chord's \
+                        land in between and clash, so it grinds. Distorting whole chords and whole mixes is a \
+                        signature of French electro such as Justice.",
+                listen: "A C major chord: clean; with each note distorted on its own (thicker, still clear); with \
+                         the whole chord distorted together (gritty, grinding, rough); and a power chord, just C and \
+                         G, distorted together (heavy but clean). In the spectra, the chord driven together fills in \
+                         between its notes' harmonics.",
+                notes: &[("C3", 2.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "clean chord: C, E, G",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1500.0, 0.0)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "each note driven alone, then mixed",
+                        saw(note())
+                            .ladder(1500.0, 0.0)
+                            .scale(4.0)
+                            .soft_clip()
+                            .add(saw(note().scale(1.2599)).ladder(1500.0, 0.0).scale(4.0).soft_clip())
+                            .add(saw(note().scale(1.4983)).ladder(1500.0, 0.0).scale(4.0).soft_clip())
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "the whole chord driven together",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1500.0, 0.0)
+                            .scale(4.0)
+                            .soft_clip()
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                    sound!(
+                        "power chord (C, G) driven together",
+                        saw(note())
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1500.0, 0.0)
+                            .scale(4.0)
+                            .soft_clip()
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                    ),
+                ],
+            },
+            Term {
                 name: "soft vs hard vs fold",
                 means: "Three ways to bend a wave that's been pushed past the limit. Soft clipping rounds the peaks \
                         (warm, tube-like). Hard clipping chops them flat (fuzzy, buzzy). Wavefolding reflects them \

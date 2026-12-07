@@ -28,6 +28,7 @@ use std::time::Instant;
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::engine::PreparedPatch;
+use crate::fx::drive::DriveSettings;
 use crate::fx::gate::Pattern;
 use crate::fx::settings::FxSettings;
 use crate::fx::tape::TapeMode;
@@ -139,6 +140,9 @@ pub fn run<A: AudioSource>(
     let fx_changes = fx_file.as_deref().map(reload::watch).transpose()?;
     let mut gate: Option<Key> = None;
     let mut gate_started = Instant::now();
+    // Bus drive comes from the effects file; holding 9 bypasses it.
+    let mut drive_bypassed = false;
+    let _ = to_audio.push(Command::Fx(FxChange::Drive(fx_settings.drive)));
     let mut deck = Deck::new(switch, recorded, sample_rate);
     let mut r_was_down = false;
     // One watcher per patch file, in zone order.
@@ -198,6 +202,9 @@ pub fn run<A: AudioSource>(
             println!("Tab: A/B compare with the version from before your last save.");
             println!("Hold 1 / 2 / 3 / 4: stutter at 1/4, 1/8, 1/16, 1/32 ({bpm} BPM). Shortest held wins.");
             println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
+            if fx_settings.drive.shape != crate::patch::DriveShape::Off {
+                println!("Bus drive is on (from the effects file). Hold 9 to hear without it.");
+            }
             println!("Hold 7: gate with the step grid's rhythm; click its squares (top of the window) to edit it.");
             println!("        Each click cycles a square: rest → pulse → hold. Hold 8: gate in a fixed 3-3-2.");
             match &fx_file {
@@ -288,9 +295,19 @@ pub fn run<A: AudioSource>(
                 match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| FxSettings::from_toml(&t)) {
                     Ok(s) if s == fx_settings => {}
                     Ok(s) => {
+                        if !drive_bypassed {
+                            let _ = to_audio.push(Command::Fx(FxChange::Drive(s.drive)));
+                        }
                         grid = StepGrid::new(&s.gate.pattern, s.gate.step);
                         fx_settings = s;
-                        println!("reloaded {}: gate {}", path.display(), grid.text());
+                        let d = fx_settings.drive;
+                        println!(
+                            "reloaded {}: gate {}, drive {:?} ×{}",
+                            path.display(),
+                            grid.text(),
+                            d.shape,
+                            d.amount
+                        );
                         if gate == Some(Key::Key7) {
                             let _ = to_audio.push(Command::Fx(FxChange::Gate(Some(grid.pattern()))));
                         }
@@ -324,6 +341,14 @@ pub fn run<A: AudioSource>(
                 }
             }
             mouse_was_down = mouse_down;
+
+            // Holding 9 bypasses the bus drive, to compare with and without.
+            let bypass = down.contains(&Key::Key9);
+            if bypass != drive_bypassed {
+                drive_bypassed = bypass;
+                let drive = if bypass { DriveSettings::OFF } else { fx_settings.drive };
+                let _ = to_audio.push(Command::Fx(FxChange::Drive(drive)));
+            }
 
             // 8 wins over 7 if both are held.
             let wanted = [Key::Key8, Key::Key7].into_iter().find(|k| down.contains(k));
@@ -403,6 +428,12 @@ pub fn run<A: AudioSource>(
             Some(TapeMode::Stop) => format!("TAPE STOP · {stuttering}"),
             Some(TapeMode::Reverse) => format!("REVERSE · {stuttering}"),
             None => stuttering,
+        };
+        let driving = fx_settings.drive.shape != crate::patch::DriveShape::Off;
+        let stuttering = match (driving, drive_bypassed) {
+            (true, true) => format!("DRIVE BYPASSED (9) · {stuttering}"),
+            (true, false) => format!("BUS DRIVE · {stuttering}"),
+            _ => stuttering,
         };
         let stuttering = match gate {
             Some(Key::Key8) => format!("GATE 3-3-2 · {stuttering}"),

@@ -421,7 +421,7 @@ fn lfo_shape_name(s: LfoShape) -> &'static str {
     }
 }
 
-fn drive_name(d: DriveShape) -> &'static str {
+pub(crate) fn drive_name(d: DriveShape) -> &'static str {
     match d {
         DriveShape::Off => "off",
         DriveShape::Soft => "soft",
