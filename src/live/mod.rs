@@ -28,6 +28,7 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 use crate::engine::PreparedPatch;
 use crate::fx::gate::Pattern;
 use crate::fx::tape::TapeMode;
+use crate::fx::FxChange;
 use crate::live::audio::{start_audio, AudioSource, Command, Queues};
 use crate::live::keys::KeyTracker;
 use crate::live::record::Deck;
@@ -239,7 +240,7 @@ pub fn run<A: AudioSource>(
             let wanted = STUTTER_KEYS.iter().rev().find(|(k, _)| down.contains(k)).map(|&(_, den)| div(1, den));
             if wanted != stutter {
                 stutter = wanted;
-                let _ = to_audio.push(Command::Stutter(wanted));
+                let _ = to_audio.push(Command::Fx(FxChange::Stutter(wanted)));
             }
             // 5 and 6 hold the tape effects; reverse wins if both are held.
             let wanted = if down.contains(&Key::Key6) {
@@ -251,12 +252,12 @@ pub fn run<A: AudioSource>(
             };
             if wanted != tape {
                 tape = wanted;
-                let _ = to_audio.push(Command::Tape(wanted));
+                let _ = to_audio.push(Command::Fx(FxChange::Tape(wanted)));
             }
             let wanted = gate_patterns.iter().rev().find(|(k, _)| down.contains(k)).map(|&(_, p)| p);
             if wanted != gate {
                 gate = wanted;
-                let _ = to_audio.push(Command::Gate(wanted));
+                let _ = to_audio.push(Command::Fx(FxChange::Gate(wanted)));
             }
         }
 

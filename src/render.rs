@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::engine::Engine;
 use crate::event::NoteEvent;
+use crate::fx::{Chain, FxChange};
 use crate::signal::{Ctx, Signal};
 
 /// Run `sig` for `seconds` and collect its samples.
@@ -61,18 +62,58 @@ pub fn render_events(engine: &mut Engine, events: &[TimedEvent], max_tail_s: f32
     out
 }
 
+/// Like [`render_events`], but through the effects chain, with effect
+/// changes scheduled alongside the notes as `(seconds, change)`: a scripted
+/// performance of what the number keys do live. Stops once everything has
+/// played, the engine is silent and every effect is off, or at the tail cap.
+pub fn render_with_fx(
+    engine: &mut Engine,
+    events: &[TimedEvent],
+    changes: &[(f32, FxChange)],
+    fx: &mut Chain,
+    max_tail_s: f32,
+) -> Vec<f32> {
+    let rate = engine.sample_rate();
+    let last_event = events.last().map_or(0.0, |e| e.time_s);
+    let last_change = changes.iter().map(|c| c.0).fold(0.0, f32::max);
+    let end = last_event.max(last_change);
+    let cap = ((end + max_tail_s) * rate).round() as usize;
+    let mut pending = events.iter().peekable();
+    let mut changes = changes.iter().peekable();
+    let mut out = Vec::new();
+    for i in 0..cap {
+        let t = i as f32 / rate;
+        while let Some(e) = pending.next_if(|e| e.time_s <= t) {
+            engine.handle(e.event);
+        }
+        while let Some(&(_, change)) = changes.next_if(|c| c.0 <= t) {
+            fx.apply(change);
+        }
+        if t >= end && engine.is_silent() && fx.is_off() {
+            break;
+        }
+        out.push(fx.process(engine.next_sample()));
+    }
+    out
+}
+
 /// Write mono samples to a 32-bit float WAV file, creating parent folders.
 ///
 /// Float WAV stores our −1.0..1.0 numbers exactly, with no conversion to
 /// integers and no rounding.
+///
+/// The file is stereo, with the same samples in both channels: some players
+/// send a one-channel file only to the left ear.
 pub fn write_wav(path: &Path, samples: &[f32], sample_rate: u32) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let spec =
-        hound::WavSpec { channels: 1, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        hound::WavSpec { channels: 2, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
     let mut writer = hound::WavWriter::create(path, spec)?;
     for &s in samples {
+        // A stereo file interleaves its channels: left, right, left, right.
+        writer.write_sample(s)?;
         writer.write_sample(s)?;
     }
     writer.finalize()?;
@@ -112,6 +153,24 @@ mod event_tests {
         assert!(out.len() > 500, "keeps going after the last event for the release");
         assert!(out.len() < 1500, "stops once silent, long before the 10 s cap");
         assert!(e.is_silent());
+    }
+
+    #[test]
+    fn effects_render_matches_plain_until_an_effect_engages() {
+        use crate::fx::{Chain, FxChange};
+        use crate::tempo::div;
+        let events = [
+            TimedEvent { time_s: 0.0, event: NoteEvent::On { key: 48, velocity: 1.0 } },
+            TimedEvent { time_s: 1.0, event: NoteEvent::Off { key: 48 } },
+        ];
+        let plain = render_events(&mut Engine::new(PreparedPatch::new(&Patch::default()), 1000.0), &events, 2.0);
+        let mut fx = Chain::new(1000.0, 120.0);
+        let changes = [(0.5, FxChange::Stutter(Some(div(1, 16)))), (0.8, FxChange::Stutter(None))];
+        let mut e = Engine::new(PreparedPatch::new(&Patch::default()), 1000.0);
+        let with_fx = render_with_fx(&mut e, &events, &changes, &mut fx, 2.0);
+        assert_eq!(with_fx[..500], plain[..500], "untouched before the stutter");
+        assert_ne!(with_fx[625..750], plain[625..750], "repeating the captured slice after it");
+        assert!(fx.is_off(), "let go by the end");
     }
 
     #[test]

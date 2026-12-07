@@ -564,6 +564,15 @@ mod tests {
     }
 
     #[test]
+    fn glitch_bass_patch_renders() {
+        let p = Patch::from_toml(include_str!("../patches/glitch_bass.toml")).unwrap().clamped();
+        let out = render_note(&mut p.build_voice(), Ctx { freq: 110.0, ..Ctx::new(48_000.0) }, 1.0, 0.3);
+        let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+        assert!(rms > 0.05, "rms {rms}");
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
     fn voice_goes_idle_after_release() {
         let p = Patch::default();
         let mut voice = p.build_voice();

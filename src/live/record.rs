@@ -67,13 +67,15 @@ impl Recorder {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        // Stereo, the same in both channels: see `render::write_wav`.
         let spec =
-            hound::WavSpec { channels: 1, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+            hound::WavSpec { channels: 2, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
         Ok(Self { writer: hound::WavWriter::create(path, spec)?, samples: 0, sample_rate })
     }
 
     pub fn write(&mut self, samples: &[f32]) -> anyhow::Result<()> {
         for &s in samples {
+            self.writer.write_sample(s)?;
             self.writer.write_sample(s)?;
         }
         self.samples += samples.len() as u64;
@@ -177,9 +179,12 @@ mod tests {
 
         let reader = hound::WavReader::open(&path).unwrap();
         assert_eq!(reader.spec().sample_rate, 48_000);
+        assert_eq!(reader.spec().channels, 2, "stereo, so it plays in both ears everywhere");
         assert_eq!(reader.duration(), 48_000, "1.0 s at 48 kHz");
         let back: Vec<f32> = reader.into_samples().map(Result::unwrap).collect();
-        assert_eq!(back, second, "samples come back exactly");
+        let (left, right): (Vec<f32>, Vec<f32>) = back.chunks(2).map(|f| (f[0], f[1])).unzip();
+        assert_eq!(left, second, "samples come back exactly");
+        assert_eq!(right, second, "and the same in both channels");
         std::fs::remove_file(&path).unwrap();
     }
 

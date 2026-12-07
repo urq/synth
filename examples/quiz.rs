@@ -47,17 +47,21 @@ impl Renderer {
 }
 
 /// 16-bit WAV: half the size of the float files elsewhere in out/, and
-/// these sounds are already level-matched well below full scale.
+/// these sounds are already level-matched well below full scale. Stereo,
+/// with the same samples in both channels, so every player puts it in both
+/// ears.
 fn write_wav16(path: &Path, samples: &[f32]) -> anyhow::Result<()> {
     let spec = hound::WavSpec {
-        channels: 1,
+        channels: 2,
         sample_rate: RATE as u32,
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
     let mut w = hound::WavWriter::create(path, spec)?;
     for &s in samples {
-        w.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16)?;
+        let s = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+        w.write_sample(s)?;
+        w.write_sample(s)?;
     }
     w.finalize()?;
     Ok(())

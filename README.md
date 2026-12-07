@@ -33,6 +33,10 @@ A window opens with a piano, an oscilloscope and a spectrum analyzer. Keys:
 
 - **Tab** switches between the current version and the one from before your last save, for A/B comparing.
 - **Hold 1 / 2 / 3 / 4** to stutter at 1/4, 1/8, 1/16 or 1/32 notes, at the tempo set by `--bpm` (default 120). The shortest length held wins.
+- **Hold 5** for a tape stop, slowing to a halt over one beat, and **6** to play the last beat in reverse.
+- **Hold 7** to gate the sound in straight sixteenths, and **8** for a 3-3-2 rhythm.
+
+To hear all of these performed on the glitch bass patch, render the demo: `cargo run --release --example glitch_demo`, which writes `out/glitch/glitch_demo.wav`.
 
 **The playground voice** has its controls on the keyboard instead:
 

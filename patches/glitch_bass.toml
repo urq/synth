@@ -1,16 +1,26 @@
-# The glitch bass, as built so far (step 2 of 7: distortion, tempo).
+# The glitch bass, finished: a growling, wobbling bass in the style of
+# glitch hop, built over steps 1-7 of the glitch bass plan.
 #
-# The Reese (two detuned saws and a sub) through a resonant filter that an
-# LFO opens and closes once per eighth note, locked to the tempo. The
-# wavefolder after the filter is driven harder whenever the filter opens,
-# so each wobble doesn't just brighten, it growls.
+# The sound: a Reese (two detuned saws churning against each other, and a
+# sine sub an octave further down) through a resonant filter that an LFO
+# opens and closes once per eighth note, locked to the tempo. A short filter
+# envelope gives each note a bite at its start. The wavefolder after the
+# filter is driven harder whenever the filter opens, so each wobble doesn't
+# just brighten, it growls.
+#
+# The glitches are played, not set here: hold the number keys while you play.
+#   1 2 3 4   stutter at 1/4, 1/8, 1/16, 1/32 (hold 1, add 2, 3, 4: a build-up)
+#   5         tape stop        6   reverse the last beat
+#   7         gate, sixteenths 8   gate, 3-3-2
+# Hear it all scripted: cargo run --release --example glitch_demo
 #
 # Try: cargo run --release --bin synth -- play patches/glitch_bass.toml --bpm 110
 # Things to change while it plays (hot-reload, and Tab to A/B):
-#   sync       "1/4" slow and heavy, "1/16" fast chatter, "1/8t" triplet roll
-#   retrigger  false: the wobble keeps running between notes instead of
-#              starting fresh on each one
-#   amount     [drive]: 1.5 smooth, 4 nasty
+#   sync           "1/4" slow and heavy, "1/16" fast chatter, "1/8t" triplet roll
+#   retrigger      false: the wobble keeps running between notes instead of
+#                  starting fresh on each one
+#   env_amount_hz  0 removes the bite; 1500 makes each note bark
+#   amount         [drive]: 1.5 smooth, 4 nasty
 
 voice_mode = "mono"
 glide_s = 0.04
@@ -36,6 +46,13 @@ level = 0.4
 cutoff_hz = 450
 resonance = 0.55
 key_tracking = 0.3
+env_amount_hz = 600   # the bite at the start of each note
+
+[filter_env]
+attack_s = 0.002
+decay_s = 0.12
+sustain = 0.0
+release_s = 0.1
 
 [amp_env]
 attack_s = 0.005
@@ -45,7 +62,7 @@ release_s = 0.12
 
 [lfo]
 shape = "sine"
-sync = "1/8t"          # one wobble per note length, at whatever --bpm says
+sync = "1/8"          # one wobble per note length, at whatever --bpm says
 retrigger = true      # each new note starts its wobble from the top
 
 [modulation]

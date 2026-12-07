@@ -202,6 +202,11 @@ impl Tape {
         }
     }
 
+    /// Whether it's off and passing the sound straight through.
+    pub fn is_off(&self) -> bool {
+        self.state == State::Off
+    }
+
     /// One sample in, one sample out.
     pub fn process(&mut self, x: f32) -> f32 {
         // Record, except while reversing, so the beat being played backwards

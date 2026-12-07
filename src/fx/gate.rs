@@ -134,6 +134,11 @@ impl Gate {
         self.pattern = pattern;
     }
 
+    /// Whether it's stopped and fully open.
+    pub fn is_off(&self) -> bool {
+        self.pattern.is_none() && self.level == 1.0
+    }
+
     /// One sample in, one sample out.
     pub fn process(&mut self, x: f32) -> f32 {
         let target = match &self.pattern {
