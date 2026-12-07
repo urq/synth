@@ -221,6 +221,17 @@ pub trait SignalExt: Signal + Sized {
         crate::fx::compressor::Compressed { input: self, compressor: None, settings }
     }
 
+    /// Compressed by `key`'s level rather than its own: a sidechain, which
+    /// turns this down whenever the key is loud (say, a kick drum). The
+    /// key is only listened to, never heard. See [`crate::fx::compressor`].
+    fn sidechain<K: Signal>(
+        self,
+        key: K,
+        settings: crate::fx::compressor::CompressorSettings,
+    ) -> crate::fx::compressor::Sidechained<Self, K> {
+        crate::fx::compressor::Sidechained { input: self, key, compressor: None, settings }
+    }
+
     /// A sidechain pump running from the first sample. For demos and
     /// renders; live play takes its pump from the effects file.
     fn pump(self, settings: crate::fx::pump::PumpSettings) -> crate::fx::pump::Pumped<Self> {

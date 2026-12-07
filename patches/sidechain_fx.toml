@@ -1,0 +1,37 @@
+# The kick ducks the music: a real sidechain compressor. Play with the drums:
+#   cargo run --release --bin synth -- play patches/pad.toml --drums --fx patches/sidechain_fx.toml
+# Hold a chord with your right hand and play kicks (C2) with your left. The
+# title shows how far each kick ducks the chord; hold = to hear without it.
+#   release_ms: how fast the music swells back after each kick
+#   drive shape: off, soft, hard or fold, distorting the whole mix
+#   compressor ratio: 1 is off, 4 firm, 20 and up a limiter
+#   sidechain: a compressor on the music that listens to the kick (play with --drums)
+#   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover
+#   pattern: x starts a pulse, - holds it through the step, . is a rest
+
+[drive]
+shape = "off"
+amount = 4
+
+[compressor]
+threshold_db = -18
+ratio = 1
+attack_ms = 10
+release_ms = 150
+makeup_db = 0
+
+[sidechain]
+threshold_db = -30
+ratio = 10
+attack_ms = 1
+release_ms = 150
+makeup_db = 0
+
+[pump]
+rate = "1/4"
+depth = 0
+release = 0.6
+
+[gate]
+step = "1/16"
+pattern = "xxxxxxxxxxxxxxxx"

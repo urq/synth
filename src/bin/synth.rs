@@ -11,6 +11,7 @@ use synth::engine::{Engine, PreparedPatch, MAX_VOICES};
 use synth::event::{key_from_name, NoteEvent};
 use synth::live::{
     self,
+    audio::WithDrums,
     player::SimplePlayer,
     voice::{playground_voice, Controls},
     Panel,
@@ -23,6 +24,8 @@ use synth::render::{render_events, write_wav, TimedEvent};
 use synth::zones::Zones;
 
 const RENDER_RATE: u32 = 48_000;
+/// With --drums, keys below this (C3) play the drum kit.
+const DRUM_SPLIT: u8 = 48;
 
 #[derive(Parser)]
 #[command(about = "A subtractive synthesizer built from first principles")]
@@ -63,6 +66,10 @@ enum Command {
         /// saved on every grid edit, and created if it doesn't exist.
         #[arg(long, requires = "patch")]
         fx: Option<PathBuf>,
+        /// Add the drum kit below C3 (the patch plays from C3 up), so the
+        /// kick can drive the sidechain.
+        #[arg(long, requires = "patch", conflicts_with = "upper")]
+        drums: bool,
     },
     /// Play the drum kit: every key is a drum, in any octave (C kick, D
     /// snare, D# clap, F# closed hat, A# open hat; on the computer keys
@@ -138,6 +145,24 @@ fn main() -> anyhow::Result<()> {
                 bpm,
             )
         }
+        Command::Play { patch: Some(path), upper: None, midi_in, bpm, fx, drums: true, .. } => {
+            let patch = load_patch(&path)?;
+            println!("Playing {} ({}) from C3 up, and the drums below C3:", path.display(), mode(&patch));
+            println!(
+                "  C kick, D snare, D# clap, F# closed hat, A# open hat (Z twice for the drums on the computer keys)."
+            );
+            let title = format!("drums | C3 | {} · {bpm} BPM", file_name(&path));
+            live::run(
+                move |rate| {
+                    let mut engine = Engine::new(PreparedPatch::new(&patch), rate);
+                    engine.set_tempo(bpm);
+                    WithDrums { source: engine, drums: DrumKit::new(rate), split: DRUM_SPLIT }
+                },
+                Panel::Patches { files: vec![path], title, target: None, fx },
+                midi_in.as_deref(),
+                bpm,
+            )
+        }
         Command::Play { patch: Some(path), upper: None, midi_in, bpm, fx, .. } => {
             let patch = load_patch(&path)?;
             println!("Playing {} ({}).", path.display(), mode(&patch));
@@ -164,6 +189,7 @@ fn main() -> anyhow::Result<()> {
             midi_in,
             bpm,
             fx,
+            ..
         } => {
             let split_key =
                 key_from_name(&split).with_context(|| format!("--split {split:?} isn't a note name like C4 or F#3"))?;

@@ -19,7 +19,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use synth::drums::clap_bursts;
+use synth::drums::{clap_bursts, kick};
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
 use synth::fx::compressor::CompressorSettings;
@@ -1335,6 +1335,47 @@ fn groups() -> Vec<Group> {
                             .soft_clip()
                             .mul(adsr(0.01, 0.0, 1.0, 0.3))
                             .pump(PumpSettings { rate: div(1, 4), depth: 0.8, release: 0.6 })
+                    ),
+                ],
+            },
+            Term {
+                name: "sidechain compression",
+                means: "A compressor on one sound that listens to another: here, on the music, listening to the kick. \
+                        Every kick turns the music down for a moment, so the kick punches through clearly, and the \
+                        music swells back between kicks. Pushed hard it becomes the pumping sound itself. The key \
+                        signal (the kick) is only listened to; it isn't changed.",
+                listen: "A held chord with a kick on every beat. Without a sidechain the chord sits on top of the kick \
+                         and buries it. With one, each kick carves out its own space and the chord breathes around \
+                         it. Last, the fake from the pump above, for comparison: a fixed curve, the same however \
+                         hard the kick hits.",
+                notes: &[("C3", 0.5), ("C3", 0.5), ("C3", 0.5), ("C3", 0.5), ("C3", 0.5), ("C3", 0.5), ("C3", 0.5), ("C3", 0.5)],
+                tail_s: 0.5,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("chord and kick, no sidechain", saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3)).add(kick())),
+                    sound!(
+                        "the kick ducks the chord",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                            .sidechain(kick(), CompressorSettings { threshold_db: -30.0, ratio: 10.0, attack_ms: 1.0, release_ms: 150.0, makeup_db: 0.0 })
+                            .add(kick())
+                    ),
+                    sound!(
+                        "the fake: a pump on the chord",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(1800.0, 0.1)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3))
+                            .pump(PumpSettings { rate: div(1, 4), depth: 0.8, release: 0.6 })
+                            .add(kick())
                     ),
                 ],
             },

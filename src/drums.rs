@@ -186,12 +186,21 @@ impl DrumKit {
     }
 
     pub fn next_sample(&mut self) -> f32 {
-        let mut sum = 0.0;
+        self.next_parts().0
+    }
+
+    /// The whole kit, and the kick on its own (for a sidechain to follow).
+    pub fn next_parts(&mut self) -> (f32, f32) {
+        let (mut sum, mut kick) = (0.0, 0.0);
         for v in &mut self.voices {
-            sum += v.signal.next(&v.ctx) * v.ctx.velocity;
+            let x = v.signal.next(&v.ctx) * v.ctx.velocity;
+            if v.drum == Drum::Kick {
+                kick = x * KIT_GAIN;
+            }
+            sum += x;
             v.ctx.trigger = false;
         }
-        soft_clip(sum * KIT_GAIN)
+        (soft_clip(sum * KIT_GAIN), kick)
     }
 }
 

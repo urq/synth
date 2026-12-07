@@ -1,0 +1,24 @@
+# A pad: held chords of detuned saws, soft at the edges. Poly, so it plays
+# whole chords, and steady, so you can hear what the effects do to it.
+# With the drums and a sidechain, every kick ducks it:
+#   cargo run --release --bin synth -- play patches/pad.toml --drums --fx patches/sidechain_fx.toml
+
+master_gain = 0.6
+
+[[oscs]]
+wave = "saw"
+
+[[oscs]]
+wave = "saw"
+detune_cents = 9      # the slow shimmer of two saws beating
+
+[filter]
+cutoff_hz = 1800
+resonance = 0.15
+key_tracking = 0.3
+
+[amp_env]
+attack_s = 0.08
+decay_s = 0.0
+sustain = 1.0
+release_s = 0.4

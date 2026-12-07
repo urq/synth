@@ -8,6 +8,7 @@
 #                      far below for heavy
 #   drive shape: off, soft, hard or fold, distorting the whole mix
 #   compressor ratio: 1 is off, 4 firm, 20 and up a limiter
+#   sidechain: a compressor on the music that listens to the kick (play with --drums)
 #   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover
 #   pattern: x starts a pulse, - holds it through the step, . is a rest
 
@@ -21,6 +22,13 @@ ratio = 8
 attack_ms = 1
 release_ms = 200
 makeup_db = 22       # brings the loudest hits back to where they were, so - compares shape, not level
+
+[sidechain]
+threshold_db = -30
+ratio = 1
+attack_ms = 1
+release_ms = 150
+makeup_db = 0
 
 [pump]
 rate = "1/4"

@@ -222,6 +222,29 @@ impl<S: Signal> Signal for Compressed<S> {
     }
 }
 
+/// A signal compressed by another signal's level: a sidechain. See
+/// [`crate::signal::SignalExt::sidechain`].
+pub struct Sidechained<S, K> {
+    pub(crate) input: S,
+    pub(crate) key: K,
+    pub(crate) compressor: Option<Compressor>,
+    pub(crate) settings: CompressorSettings,
+}
+
+impl<S: Signal, K: Signal> Signal for Sidechained<S, K> {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        let settings = self.settings;
+        let c = self.compressor.get_or_insert_with(|| {
+            let mut c = Compressor::new(ctx.sample_rate);
+            c.set(settings);
+            c.makeup = from_db(settings.makeup_db);
+            c
+        });
+        let key = self.key.next(ctx);
+        c.process_keyed(self.input.next(ctx), key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

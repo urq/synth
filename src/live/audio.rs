@@ -28,7 +28,7 @@ use crate::event::NoteEvent;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use crate::fx::{Chain, FxChange};
+use crate::fx::{Chain, FxChange, Parts};
 use crate::live::record::Tap;
 use crate::zones::Zones;
 
@@ -75,12 +75,20 @@ pub struct Queues {
     pub gain_reduction: Arc<AtomicU32>,
     /// The level going into the compressor in dB, the same way.
     pub comp_input: Arc<AtomicU32>,
+    /// How many dB the kick is ducking the music by, the same way.
+    pub sidechain_reduction: Arc<AtomicU32>,
 }
 
 /// Anything that can play notes in real time.
 pub trait AudioSource: Send + 'static {
     fn handle(&mut self, ev: NoteEvent);
     fn next_sample(&mut self) -> f32;
+
+    /// The next sample split into the parts the effects tell apart (see
+    /// [`Parts`]). A source with no drums is all music.
+    fn next_parts(&mut self) -> Parts {
+        Parts::music(self.next_sample())
+    }
 
     /// Switch zone `zone` to a new patch, handing back whichever patch is
     /// no longer needed so the caller can send it off to be dropped. Sources
@@ -116,6 +124,47 @@ impl AudioSource for DrumKit {
 
     fn next_sample(&mut self) -> f32 {
         DrumKit::next_sample(self)
+    }
+
+    fn next_parts(&mut self) -> Parts {
+        let (drums, kick) = DrumKit::next_parts(self);
+        Parts { music: 0.0, drums, kick }
+    }
+}
+
+/// A source with the drum kit below a split key: drums with the left hand,
+/// the source (a patch, or a split of patches) with the right. Keys below
+/// `split` play drums; the rest go to the source.
+pub struct WithDrums<A> {
+    pub source: A,
+    pub drums: DrumKit,
+    pub split: u8,
+}
+
+impl<A: AudioSource> AudioSource for WithDrums<A> {
+    fn handle(&mut self, ev: NoteEvent) {
+        match ev {
+            NoteEvent::On { key, .. } | NoteEvent::Off { key } if key < self.split => self.drums.handle(ev),
+            NoteEvent::AllOff => {
+                self.drums.handle(ev);
+                self.source.handle(ev);
+            }
+            _ => self.source.handle(ev),
+        }
+    }
+
+    fn next_sample(&mut self) -> f32 {
+        let p = self.next_parts();
+        p.music + p.drums
+    }
+
+    fn next_parts(&mut self) -> Parts {
+        let (drums, kick) = self.drums.next_parts();
+        Parts { music: self.source.next_sample(), drums, kick }
+    }
+
+    fn swap_patch(&mut self, zone: usize, patch: PreparedPatch) -> Option<PreparedPatch> {
+        self.source.swap_patch(zone, patch)
     }
 }
 
@@ -216,7 +265,7 @@ impl<A: AudioSource> Callback<A> {
             } else {
                 self.gain = (self.gain + self.duck_step).min(1.0);
             }
-            let s = self.fx.process(self.source.next_sample() * self.gain);
+            let s = self.fx.process_parts(self.source.next_parts().scaled(self.gain));
             // Our synth is mono; copy each sample to every speaker channel.
             frame.fill(s);
             // If the window has fallen behind and the scope queue is
@@ -227,6 +276,7 @@ impl<A: AudioSource> Callback<A> {
         }
         self.q.gain_reduction.store(self.fx.gain_reduction_db().to_bits(), Ordering::Relaxed);
         self.q.comp_input.store(self.fx.compressor_input_db().to_bits(), Ordering::Relaxed);
+        self.q.sidechain_reduction.store(self.fx.sidechain_reduction_db().to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -291,9 +341,17 @@ mod tests {
         let (tap, _recorded, _switch) = crate::live::record::tap(16);
         let (_to_audio_midi, midi) = rtrb::RingBuffer::new(8);
         let gain_reduction = Arc::new(AtomicU32::new(0));
-        let comp_input = Arc::new(AtomicU32::new(0));
-        let queues =
-            Queues { commands, midi, scope: to_scope, retired: to_main, record: tap, gain_reduction, comp_input };
+        let (comp_input, sidechain_reduction) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let queues = Queues {
+            commands,
+            midi,
+            scope: to_scope,
+            retired: to_main,
+            record: tap,
+            gain_reduction,
+            comp_input,
+            sidechain_reduction,
+        };
         let mut callback = Callback::new(engine, queues, 48_000.0, 120.0);
 
         // Hold a note, let it settle, then swap patches mid-note.
@@ -309,6 +367,21 @@ mod tests {
         assert!(max_step < 0.05, "click: a jump of {max_step}");
         assert!(out[9000..].iter().any(|x| x.abs() > 0.1), "the held note keeps sounding after the swap");
         assert!(retired.pop().is_ok(), "the old patch goes back to the main thread to be dropped");
+    }
+
+    #[test]
+    fn with_drums_sends_low_keys_to_the_kit() {
+        let engine = Engine::new(PreparedPatch::new(&Patch::default()), 48_000.0);
+        let mut band = WithDrums { source: engine, drums: DrumKit::new(48_000.0), split: 48 };
+        band.handle(NoteEvent::On { key: 36, velocity: 1.0 }); // C2: the kick
+        let p: Vec<Parts> = (0..2400).map(|_| band.next_parts()).collect();
+        assert!(p.iter().any(|p| p.kick.abs() > 0.1), "the kick sounds, and keys the sidechain");
+        assert!(p.iter().all(|p| p.music == 0.0), "and the patch stays silent");
+        band.handle(NoteEvent::On { key: 60, velocity: 1.0 }); // C4: the patch
+        assert!(
+            (0..2400).map(|_| band.next_parts()).any(|p| p.music.abs() > 0.01),
+            "the patch plays from the split up"
+        );
     }
 
     #[test]

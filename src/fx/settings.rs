@@ -18,6 +18,12 @@
 //! release_ms = 150
 //! makeup_db = 6
 //!
+//! [sidechain]
+//! threshold_db = -30               # the kick ducks the music (synth drums only)
+//! ratio = 10
+//! attack_ms = 1
+//! release_ms = 120
+//!
 //! [pump]
 //! rate = "1/4"                     # sidechain pump: every beat
 //! depth = 0.8                      # 0 is off; see crate::fx::pump
@@ -41,6 +47,7 @@ use crate::tempo::{div, Division};
 pub struct FxSettings {
     pub drive: DriveSettings,
     pub compressor: CompressorSettings,
+    pub sidechain: CompressorSettings,
     pub pump: PumpSettings,
     pub gate: GateSettings,
 }
@@ -75,10 +82,12 @@ impl FxSettings {
              # here; edits to this file are picked up while it plays.\n\
              #   drive shape: off, soft, hard or fold, distorting the whole mix\n\
              #   compressor ratio: 1 is off, 4 firm, 20 and up a limiter\n\
+             #   sidechain: a compressor on the music that listens to the kick (play with --drums)\n\
              #   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover\n\
              #   pattern: x starts a pulse, - holds it through the step, . is a rest\n\n\
              [drive]\nshape = \"{}\"\namount = {}\n\n\
              [compressor]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
+             [sidechain]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
              [pump]\nrate = \"{}\"\ndepth = {}\nrelease = {}\n\n\
              [gate]\nstep = \"{}\"\npattern = \"{}\"\n",
             crate::quiz::drive_name(self.drive.shape),
@@ -88,6 +97,11 @@ impl FxSettings {
             self.compressor.attack_ms,
             self.compressor.release_ms,
             self.compressor.makeup_db,
+            self.sidechain.threshold_db,
+            self.sidechain.ratio,
+            self.sidechain.attack_ms,
+            self.sidechain.release_ms,
+            self.sidechain.makeup_db,
             self.pump.rate,
             self.pump.depth,
             self.pump.release,
@@ -117,6 +131,13 @@ mod tests {
                 release_ms: 80.0,
                 makeup_db: 9.0,
             },
+            sidechain: CompressorSettings {
+                threshold_db: -30.0,
+                ratio: 10.0,
+                attack_ms: 1.0,
+                release_ms: 120.0,
+                makeup_db: 0.0,
+            },
             pump: PumpSettings { rate: div(1, 8), depth: 0.7, release: 0.4 },
             gate: GateSettings { step: div(1, 8), pattern: "x-x.".into() },
         };
@@ -129,6 +150,7 @@ mod tests {
             ("fx.toml", include_str!("../../patches/fx.toml")),
             ("electro_fx.toml", include_str!("../../patches/electro_fx.toml")),
             ("comp_fx.toml", include_str!("../../patches/comp_fx.toml")),
+            ("sidechain_fx.toml", include_str!("../../patches/sidechain_fx.toml")),
         ] {
             let s = FxSettings::from_toml(text).unwrap_or_else(|e| panic!("{name}: {e}"));
             if name == "electro_fx.toml" {

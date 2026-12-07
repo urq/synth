@@ -122,6 +122,7 @@ pub fn run<A: AudioSource>(
     let (tap, recorded, switch) = record::tap(record::QUEUE);
     let gain_reduction = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let comp_input = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let sidechain_reduction = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let queues = Queues {
         commands: from_main,
         midi: to_audio_midi,
@@ -130,6 +131,7 @@ pub fn run<A: AudioSource>(
         record: tap,
         gain_reduction: gain_reduction.clone(),
         comp_input: comp_input.clone(),
+        sidechain_reduction: sidechain_reduction.clone(),
     };
     let (_stream, sample_rate) = start_audio(make, queues, bpm)?;
     let mut stutter: Option<Division> = None;
@@ -156,6 +158,9 @@ pub fn run<A: AudioSource>(
     // The compressor too; holding - bypasses it.
     let mut comp_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Compressor(fx_settings.compressor)));
+    // The kick's sidechain too; holding = bypasses it.
+    let mut sidechain_bypassed = false;
+    let _ = to_audio.push(Command::Fx(FxChange::Sidechain(fx_settings.sidechain)));
     // The pump too; holding 0 bypasses it.
     let mut pump_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Pump(fx_settings.pump)));
@@ -225,6 +230,9 @@ pub fn run<A: AudioSource>(
             }
             if fx_settings.compressor.is_on() {
                 println!("The compressor is on (from the effects file); the title shows how many dB it's taking off. Hold - to hear without it.");
+            }
+            if fx_settings.sidechain.is_on() {
+                println!("The kick's sidechain is on (from the effects file): kicks duck the music. Hold = to hear without it.");
             }
             if fx_settings.pump.is_on() {
                 println!(
@@ -327,6 +335,8 @@ pub fn run<A: AudioSource>(
                         }
                         let comp = if comp_bypassed { s.compressor.off() } else { s.compressor };
                         let _ = to_audio.push(Command::Fx(FxChange::Compressor(comp)));
+                        let sc = if sidechain_bypassed { s.sidechain.off() } else { s.sidechain };
+                        let _ = to_audio.push(Command::Fx(FxChange::Sidechain(sc)));
                         let pump = if pump_bypassed { s.pump.off() } else { s.pump };
                         let _ = to_audio.push(Command::Fx(FxChange::Pump(pump)));
                         grid = StepGrid::new(&s.gate.pattern, s.gate.step);
@@ -387,6 +397,14 @@ pub fn run<A: AudioSource>(
                 comp_bypassed = bypass;
                 let comp = if bypass { fx_settings.compressor.off() } else { fx_settings.compressor };
                 let _ = to_audio.push(Command::Fx(FxChange::Compressor(comp)));
+            }
+
+            // Holding = bypasses the kick's sidechain.
+            let bypass = down.contains(&Key::Equal);
+            if bypass != sidechain_bypassed {
+                sidechain_bypassed = bypass;
+                let sc = if bypass { fx_settings.sidechain.off() } else { fx_settings.sidechain };
+                let _ = to_audio.push(Command::Fx(FxChange::Sidechain(sc)));
             }
 
             // Holding 0 bypasses the pump. It keeps counting while
@@ -490,6 +508,14 @@ pub fn run<A: AudioSource>(
                 let input = f32::from_bits(comp_input.load(Ordering::Relaxed)).max(-99.0);
                 let threshold = fx_settings.compressor.threshold_db;
                 format!("COMP in {input:.0} dB (threshold {threshold:.0}), −{reduction:.0} dB · {stuttering}")
+            }
+            _ => stuttering,
+        };
+        let stuttering = match (fx_settings.sidechain.is_on(), sidechain_bypassed) {
+            (true, true) => format!("SIDECHAIN BYPASSED (=) · {stuttering}"),
+            (true, false) => {
+                let db = f32::from_bits(sidechain_reduction.load(Ordering::Relaxed));
+                format!("SIDECHAIN −{db:.0} dB · {stuttering}")
             }
             _ => stuttering,
         };
