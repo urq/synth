@@ -213,9 +213,11 @@ pub fn run<A: AudioSource>(
     match &panel {
         Panel::Playground(_) => print_playground_help(),
         Panel::Patches { files, .. } => {
-            let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
-            println!("Edit and save {} to hear the change.", names.join(" or "));
-            println!("Tab: A/B compare with the version from before your last save.");
+            if !files.is_empty() {
+                let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+                println!("Edit and save {} to hear the change.", names.join(" or "));
+                println!("Tab: A/B compare with the version from before your last save.");
+            }
             println!("Hold 1 / 2 / 3 / 4: stutter at 1/4, 1/8, 1/16, 1/32 ({bpm} BPM). Shortest held wins.");
             println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
             if fx_settings.drive.shape != crate::patch::DriveShape::Off {

@@ -22,6 +22,7 @@ use anyhow::Context;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 
+use crate::drums::DrumKit;
 use crate::engine::{Engine, PreparedPatch};
 use crate::event::NoteEvent;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -104,6 +105,17 @@ impl AudioSource for Engine {
     /// A lone engine is zone 0.
     fn swap_patch(&mut self, zone: usize, patch: PreparedPatch) -> Option<PreparedPatch> {
         Some(if zone == 0 { Engine::swap_patch(self, patch) } else { patch })
+    }
+}
+
+/// The drum kit plays live as-is: its drums were built in `DrumKit::new`.
+impl AudioSource for DrumKit {
+    fn handle(&mut self, ev: NoteEvent) {
+        DrumKit::handle(self, ev);
+    }
+
+    fn next_sample(&mut self) -> f32 {
+        DrumKit::next_sample(self)
     }
 }
 

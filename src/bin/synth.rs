@@ -6,6 +6,7 @@ use std::sync::Arc;
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 
+use synth::drums::DrumKit;
 use synth::engine::{Engine, PreparedPatch, MAX_VOICES};
 use synth::event::{key_from_name, NoteEvent};
 use synth::live::{
@@ -61,6 +62,20 @@ enum Command {
         /// An effects file (TOML) holding the gate's step-grid rhythm: loaded,
         /// saved on every grid edit, and created if it doesn't exist.
         #[arg(long, requires = "patch")]
+        fx: Option<PathBuf>,
+    },
+    /// Play the drum kit: every key is a drum, in any octave (C kick, D
+    /// snare, D# clap, F# closed hat, A# open hat; on the computer keys
+    /// A, S, E, T, U). The effects keys and --fx work as with `play`.
+    Drums {
+        /// Which MIDI input to play from: part of its name, e.g. "C2MIDI".
+        #[arg(long)]
+        midi_in: Option<String>,
+        /// Tempo in beats per minute, for the tempo-synced effects.
+        #[arg(long, default_value_t = 120.0)]
+        bpm: f32,
+        /// An effects file (TOML): drive, compressor, pump, gate.
+        #[arg(long)]
         fx: Option<PathBuf>,
     },
     /// Ear training: edit a patch file until it sounds like a hidden target.
@@ -167,6 +182,16 @@ fn main() -> anyhow::Result<()> {
                     zones
                 },
                 Panel::Patches { files: vec![lower_path, upper_path], title, target: None, fx },
+                midi_in.as_deref(),
+                bpm,
+            )
+        }
+        Command::Drums { midi_in, bpm, fx } => {
+            println!("Drums: C kick, D snare, D# clap, F# closed hat, A# open hat, in every octave.");
+            println!("On the computer keys: A kick, S snare, E clap, T closed hat, U open hat.");
+            live::run(
+                DrumKit::new,
+                Panel::Patches { files: Vec::new(), title: format!("drum kit · {bpm} BPM"), target: None, fx },
                 midi_in.as_deref(),
                 bpm,
             )

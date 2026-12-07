@@ -64,6 +64,8 @@ The terminal prints the full list.
 cargo run --release --bin synth -- play patches/bass.toml --upper patches/lead.toml --split C4 --lower-octave -1
 ```
 
+**Drums.** `cargo run --release --bin synth -- drums` turns the whole keyboard into a drum kit, in every octave: C kick, D snare, D# clap, F# closed hat, A# open hat (on the computer keys: A, S, E, T, U). The drums are synthesized from the same parts as the synth, the way the TR-808 and TR-909 did it. The effects keys and `--fx` work here too.
+
 ## Patches
 
 Patches are TOML files laid out like the Minimoog's front panel: oscillators, mixer, filter, the two envelopes, modulation, plus a drive section the Minimoog didn't have. Every field is optional. `src/patch.rs` documents them all, and the files in `patches/` are commented examples:

@@ -152,6 +152,12 @@ pub trait SignalExt: Signal + Sized {
         Mix { a: self, b, b_level }
     }
 
+    /// Keep what's above `cutoff_hz`, gently (6 dB per octave). See
+    /// [`crate::filter::HighPass`].
+    fn highpass<C: Signal>(self, cutoff_hz: C) -> crate::filter::HighPass<Self, C> {
+        crate::filter::highpass(self, cutoff_hz)
+    }
+
     /// Run through a Moog-style ladder low-pass. See [`crate::filter::Ladder`].
     fn ladder<C: Signal, R: Signal>(self, cutoff_hz: C, resonance: R) -> crate::filter::Ladder<Self, C, R> {
         crate::filter::ladder(self, cutoff_hz, resonance)

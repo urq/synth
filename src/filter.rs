@@ -92,6 +92,32 @@ impl<S: Signal, C: Signal> Signal for OnePole<S, C> {
     }
 }
 
+/// A one-pole **high-pass** filter: the opposite of [`OnePole`]. It keeps
+/// what's above the cutoff and removes what's below, by subtracting the
+/// low-pass's output from the input: whatever the low-pass lets through is
+/// exactly what the high-pass takes away. 6 dB per octave, like its twin.
+/// Hi-hats are noise with the lows taken away like this.
+#[derive(Debug, Clone)]
+pub struct HighPass<S, C> {
+    input: S,
+    cutoff: C,
+    z: f32,
+}
+
+/// High-pass `input` at `cutoff_hz`.
+pub fn highpass<S: Signal, C: Signal>(input: S, cutoff_hz: C) -> HighPass<S, C> {
+    HighPass { input, cutoff: cutoff_hz, z: 0.0 }
+}
+
+impl<S: Signal, C: Signal> Signal for HighPass<S, C> {
+    fn next(&mut self, ctx: &Ctx) -> f32 {
+        let x = self.input.next(ctx);
+        let g = one_pole_coeff(self.cutoff.next(ctx), ctx.sample_rate);
+        self.z += g * (x - self.z);
+        x - self.z
+    }
+}
+
 // ── The Moog ladder ─────────────────────────────────────────────────────────
 //
 // # The Moog ladder filter

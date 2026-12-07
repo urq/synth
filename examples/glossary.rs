@@ -19,6 +19,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use synth::drums::clap_bursts;
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
 use synth::fx::compressor::CompressorSettings;
@@ -1366,7 +1367,97 @@ fn groups() -> Vec<Group> {
                 ],
             },
         ],
-    }
+    },
+        Group {
+            title: "Drums",
+            intro: "Drum machines like Roland's TR-808 and TR-909 built every drum from synth parts: oscillators, \
+                    noise, filters and envelopes. These are the drums of `synth drums`, each built up from its parts.",
+            terms: vec![
+                Term {
+                    name: "kick",
+                    means: "The bass drum: a low boom with a punch at the front. Synthesized, it's a sine whose pitch \
+                            dives from high to low in a few dozen milliseconds, like a drum skin that's tightest the \
+                            instant it's struck. The dive is the punch; the low sine left over is the boom.",
+                    listen: "A plain 48 Hz sine with a decay: a dull thud. With the pitch dive from 158 Hz: the punch \
+                             appears. With a tiny burst of high noise on top: the beater's click, which helps a kick \
+                             cut through on small speakers.",
+                    notes: &[("C2", 0.5), ("C2", 0.5), ("C2", 0.5), ("C2", 0.5)],
+                    tail_s: 0.5,
+                    view: View::Wave,
+                    sounds: vec![
+                        sound!("a sine that decays: a thud", sine(48.0).mul(adsr(0.0, 0.45, 0.0, 0.1))),
+                        sound!(
+                            "with the pitch dive: punch",
+                            sine(adsr(0.0, 0.25, 0.0, 0.25).scale(110.0).offset(48.0)).mul(adsr(0.0, 0.45, 0.0, 0.1))
+                        ),
+                        sound!(
+                            "with a click on top",
+                            sine(adsr(0.0, 0.25, 0.0, 0.25).scale(110.0).offset(48.0))
+                                .mul(adsr(0.0, 0.45, 0.0, 0.1))
+                                .add(white_noise(1).highpass(2000.0).mul(adsr(0.0, 0.006, 0.0, 0.006)).scale(0.3))
+                        ),
+                    ],
+                },
+                Term {
+                    name: "snare",
+                    means: "A drum with wires stretched across its bottom skin. Synthesized in two layers: a short \
+                            pitched body (the shell ringing) and a longer burst of bright noise (the wires rattling).",
+                    listen: "The body alone: a pitched tock. The wires alone: a hiss. Together: a snare.",
+                    notes: &[("C2", 0.5), ("C2", 0.5), ("C2", 0.5), ("C2", 0.5)],
+                    tail_s: 0.3,
+                    view: View::Wave,
+                    sounds: vec![
+                        sound!(
+                            "body: a falling triangle",
+                            triangle(adsr(0.0, 0.03, 0.0, 0.03).scale(60.0).offset(180.0)).mul(adsr(0.0, 0.12, 0.0, 0.05))
+                        ),
+                        sound!("wires: bright noise", white_noise(2).highpass(1500.0).mul(adsr(0.0, 0.18, 0.0, 0.05))),
+                        sound!(
+                            "both: a snare",
+                            triangle(adsr(0.0, 0.03, 0.0, 0.03).scale(60.0).offset(180.0))
+                                .mul(adsr(0.0, 0.12, 0.0, 0.05))
+                                .scale(0.6)
+                                .add(white_noise(2).highpass(1500.0).mul(adsr(0.0, 0.18, 0.0, 0.05)).scale(0.7))
+                        ),
+                    ],
+                },
+                Term {
+                    name: "clap",
+                    means: "Hands clapping: a band of noise. Several hands never land at exactly the same moment, so \
+                            a clap is a few bursts a few milliseconds apart, then a short ring. That smear is what \
+                            makes it a clap and not a click.",
+                    listen: "One burst of the noise band: a click. Three bursts 11 ms apart with a ringing tail: a clap.",
+                    notes: &[("C2", 0.5), ("C2", 0.5), ("C2", 0.5), ("C2", 0.5)],
+                    tail_s: 0.3,
+                    view: View::Wave,
+                    sounds: vec![
+                        sound!(
+                            "one burst: a click",
+                            white_noise(3).highpass(900.0).ladder(2500.0, 0.2).mul(adsr(0.0, 0.06, 0.0, 0.05))
+                        ),
+                        sound!(
+                            "three bursts: a clap",
+                            white_noise(3).highpass(900.0).ladder(2500.0, 0.2).mul(clap_bursts())
+                        ),
+                    ],
+                },
+                Term {
+                    name: "hi-hat (closed / open)",
+                    means: "Two cymbals clamped together on a stand. Synthesized as noise with everything but the very \
+                            top removed by a high-pass filter. Closed is a short tick; open rings on. On a kit, \
+                            closing the hat cuts off the open ring (a choke), and drum machines copy that.",
+                    listen: "Closed: short ticks. Open: a longer sizzle. In `synth drums`, play an open hat then a \
+                             closed one to hear the choke.",
+                    notes: &[("C2", 0.5), ("C2", 0.5), ("C2", 0.5), ("C2", 0.5)],
+                    tail_s: 0.5,
+                    view: View::Spectrum,
+                    sounds: vec![
+                        sound!("closed", white_noise(4).highpass(7000.0).mul(adsr(0.0, 0.05, 0.0, 0.03))),
+                        sound!("open", white_noise(5).highpass(6000.0).mul(adsr(0.0, 0.45, 0.0, 0.04))),
+                    ],
+                },
+            ],
+        },
     ]
 }
 
