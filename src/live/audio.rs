@@ -24,6 +24,9 @@ use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 
 use crate::engine::{Engine, PreparedPatch};
 use crate::event::NoteEvent;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
 use crate::fx::{Chain, FxChange};
 use crate::live::record::Tap;
 use crate::zones::Zones;
@@ -65,6 +68,12 @@ pub struct Queues {
     pub retired: rtrb::Producer<PreparedPatch>,
     /// Every output sample, while recording.
     pub record: Tap,
+    /// The compressor's gain reduction in dB (as `f32` bits), updated every
+    /// batch for the window to show. An atomic number: either thread can
+    /// read or write it at any time without a lock.
+    pub gain_reduction: Arc<AtomicU32>,
+    /// The level going into the compressor in dB, the same way.
+    pub comp_input: Arc<AtomicU32>,
 }
 
 /// Anything that can play notes in real time.
@@ -204,6 +213,8 @@ impl<A: AudioSource> Callback<A> {
             let _ = self.q.scope.push(s);
             self.q.record.push(s);
         }
+        self.q.gain_reduction.store(self.fx.gain_reduction_db().to_bits(), Ordering::Relaxed);
+        self.q.comp_input.store(self.fx.compressor_input_db().to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -267,7 +278,10 @@ mod tests {
         let engine = Engine::new(PreparedPatch::new(&sine), 48_000.0);
         let (tap, _recorded, _switch) = crate::live::record::tap(16);
         let (_to_audio_midi, midi) = rtrb::RingBuffer::new(8);
-        let queues = Queues { commands, midi, scope: to_scope, retired: to_main, record: tap };
+        let gain_reduction = Arc::new(AtomicU32::new(0));
+        let comp_input = Arc::new(AtomicU32::new(0));
+        let queues =
+            Queues { commands, midi, scope: to_scope, retired: to_main, record: tap, gain_reduction, comp_input };
         let mut callback = Callback::new(engine, queues, 48_000.0, 120.0);
 
         // Hold a note, let it settle, then swap patches mid-note.

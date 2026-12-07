@@ -210,6 +210,11 @@ pub trait SignalExt: Signal + Sized {
         crate::fx::gate::Gated { input: self, gate: None, schedule: schedule.to_vec(), next_change: 0, samples: 0 }
     }
 
+    /// Through a compressor. See [`crate::fx::compressor`].
+    fn compress(self, settings: crate::fx::compressor::CompressorSettings) -> crate::fx::compressor::Compressed<Self> {
+        crate::fx::compressor::Compressed { input: self, compressor: None, settings }
+    }
+
     /// A sidechain pump running from the first sample. For demos and
     /// renders; live play takes its pump from the effects file.
     fn pump(self, settings: crate::fx::pump::PumpSettings) -> crate::fx::pump::Pumped<Self> {

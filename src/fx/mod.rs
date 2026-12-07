@@ -6,6 +6,7 @@
 //! sample-in, sample-out processing, so it works on live play and renders
 //! alike.
 
+pub mod compressor;
 pub mod drive;
 pub mod gate;
 pub mod pump;
@@ -14,6 +15,7 @@ pub mod stutter;
 pub mod tape;
 
 use crate::event::NoteEvent;
+use crate::fx::compressor::{Compressor, CompressorSettings};
 use crate::fx::drive::DriveSettings;
 use crate::fx::gate::{Gate, Pattern};
 use crate::fx::pump::{Pump, PumpSettings};
@@ -27,6 +29,8 @@ use crate::tempo::Division;
 pub enum FxChange {
     /// Distort the whole mix with these settings (`DriveSettings::OFF` for none).
     Drive(DriveSettings),
+    /// Compress the mix with these settings (`CompressorSettings::OFF` for none).
+    Compressor(CompressorSettings),
     /// Pump the mix with these settings (`PumpSettings::OFF` for none).
     Pump(PumpSettings),
     /// Gate with this rhythm, or stop.
@@ -37,9 +41,9 @@ pub enum FxChange {
     Tape(Option<TapeMode>),
 }
 
-/// Every effect, in order: bus drive, pump, gate, stutter, tape. The drive
-/// comes first so it works on the whole mix as played, and the pump after
-/// it, as a sidechain compressor would sit on a mix bus. The gate chops
+/// Every effect, in order: bus drive, compressor, pump, gate, stutter, tape.
+/// The drive comes first so it works on the whole mix as played, then the
+/// compressor and the pump, as they'd sit on a mix bus. The gate chops
 /// that, a stutter repeats the gated sound, and a tape stop slows down a
 /// stutter too.
 ///
@@ -50,6 +54,7 @@ pub enum FxChange {
 /// exactly like playing the keys.
 pub struct Chain {
     drive: DriveSettings,
+    compressor: Compressor,
     pump: Pump,
     /// Which keys are down, to notice the first note after a silence.
     held: [bool; 128],
@@ -65,6 +70,7 @@ impl Chain {
     pub fn new(sample_rate: f32, bpm: f32) -> Self {
         Self {
             drive: DriveSettings::OFF,
+            compressor: Compressor::new(sample_rate),
             pump: Pump::new(sample_rate),
             held: [false; 128],
             gate: Gate::new(sample_rate),
@@ -77,6 +83,7 @@ impl Chain {
     pub fn apply(&mut self, change: FxChange) {
         match change {
             FxChange::Drive(d) => self.drive = d,
+            FxChange::Compressor(c) => self.compressor.set(c),
             FxChange::Pump(p) => self.pump.set(p, self.bpm),
             FxChange::Gate(p) => self.gate.set(p, self.bpm),
             FxChange::Stutter(d) => self.stutter.set(d, self.bpm),
@@ -99,8 +106,18 @@ impl Chain {
     }
 
     pub fn process(&mut self, x: f32) -> f32 {
-        let x = self.pump.process(self.drive.process(x));
+        let x = self.pump.process(self.compressor.process(self.drive.process(x)));
         self.tape.process(self.stutter.process(self.gate.process(x)))
+    }
+
+    /// How many dB the compressor is turning the mix down right now.
+    pub fn gain_reduction_db(&self) -> f32 {
+        self.compressor.gain_reduction_db()
+    }
+
+    /// The level going into the compressor, in dB (its recent peak).
+    pub fn compressor_input_db(&self) -> f32 {
+        self.compressor.input_level_db()
     }
 
     /// Whether every effect that holds sound over time is off (the drive

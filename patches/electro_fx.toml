@@ -1,14 +1,23 @@
-# French electro effects: the whole mix distorted together, then pumping
-# on every beat. Pair it with a patch and play chords:
+# French electro effects: the whole mix distorted together, squeezed by a
+# compressor, then pumping on every beat. Pair it with a patch and play chords:
 #   cargo run --release --bin synth -- play patches/lead.toml --fx patches/electro_fx.toml
-# Hold 9 to hear it without the drive, 0 without the pump.
+# Hold 9 to hear it without the drive, - without the compressor, 0 without
+# the pump.
 #   drive shape: off, soft, hard or fold, distorting the whole mix
+#   compressor ratio: 1 is off, 4 firm, 20 and up a limiter
 #   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover
 #   pattern: x starts a pulse, - holds it through the step, . is a rest
 
 [drive]
 shape = "soft"
 amount = 4
+
+[compressor]
+threshold_db = -18
+ratio = 4
+attack_ms = 10
+release_ms = 120
+makeup_db = 4
 
 [pump]
 rate = "1/4"

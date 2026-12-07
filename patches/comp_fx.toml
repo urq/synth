@@ -1,0 +1,32 @@
+# Just a compressor, set heavy so it's easy to hear. Try it with the pluck:
+#   cargo run --release --bin synth -- play patches/pluck.toml --fx patches/comp_fx.toml
+# The title shows the level coming in, the threshold, and how many dB the
+# compressor is taking off. Hold - to hear without it. Then try:
+#   attack_ms = 30     the hits jump out ahead of the body: punch
+#   ratio = 2          gentle; 50 is a limiter
+#   threshold_db       just below the "in" level for light compression,
+#                      far below for heavy
+#   drive shape: off, soft, hard or fold, distorting the whole mix
+#   compressor ratio: 1 is off, 4 firm, 20 and up a limiter
+#   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover
+#   pattern: x starts a pulse, - holds it through the step, . is a rest
+
+[drive]
+shape = "off"
+amount = 4
+
+[compressor]
+threshold_db = -36
+ratio = 8
+attack_ms = 1
+release_ms = 200
+makeup_db = 22       # brings the loudest hits back to where they were, so - compares shape, not level
+
+[pump]
+rate = "1/4"
+depth = 0
+release = 0.6
+
+[gate]
+step = "1/16"
+pattern = "xxxxxxxxxxxxxxxx"

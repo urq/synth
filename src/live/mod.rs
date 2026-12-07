@@ -120,7 +120,17 @@ pub fn run<A: AudioSource>(
     let (to_scope, mut from_audio) = rtrb::RingBuffer::new(SCOPE_QUEUE);
     let (to_main, mut retired) = rtrb::RingBuffer::new(RETIRED_QUEUE);
     let (tap, recorded, switch) = record::tap(record::QUEUE);
-    let queues = Queues { commands: from_main, midi: to_audio_midi, scope: to_scope, retired: to_main, record: tap };
+    let gain_reduction = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let comp_input = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let queues = Queues {
+        commands: from_main,
+        midi: to_audio_midi,
+        scope: to_scope,
+        retired: to_main,
+        record: tap,
+        gain_reduction: gain_reduction.clone(),
+        comp_input: comp_input.clone(),
+    };
     let (_stream, sample_rate) = start_audio(make, queues, bpm)?;
     let mut stutter: Option<Division> = None;
     let mut tape: Option<TapeMode> = None;
@@ -143,6 +153,9 @@ pub fn run<A: AudioSource>(
     // Bus drive comes from the effects file; holding 9 bypasses it.
     let mut drive_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Drive(fx_settings.drive)));
+    // The compressor too; holding - bypasses it.
+    let mut comp_bypassed = false;
+    let _ = to_audio.push(Command::Fx(FxChange::Compressor(fx_settings.compressor)));
     // The pump too; holding 0 bypasses it.
     let mut pump_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Pump(fx_settings.pump)));
@@ -207,6 +220,9 @@ pub fn run<A: AudioSource>(
             println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
             if fx_settings.drive.shape != crate::patch::DriveShape::Off {
                 println!("Bus drive is on (from the effects file). Hold 9 to hear without it.");
+            }
+            if fx_settings.compressor.is_on() {
+                println!("The compressor is on (from the effects file); the title shows how many dB it's taking off. Hold - to hear without it.");
             }
             if fx_settings.pump.is_on() {
                 println!(
@@ -307,6 +323,8 @@ pub fn run<A: AudioSource>(
                         if !drive_bypassed {
                             let _ = to_audio.push(Command::Fx(FxChange::Drive(s.drive)));
                         }
+                        let comp = if comp_bypassed { s.compressor.off() } else { s.compressor };
+                        let _ = to_audio.push(Command::Fx(FxChange::Compressor(comp)));
                         let pump = if pump_bypassed { s.pump.off() } else { s.pump };
                         let _ = to_audio.push(Command::Fx(FxChange::Pump(pump)));
                         grid = StepGrid::new(&s.gate.pattern, s.gate.step);
@@ -359,6 +377,14 @@ pub fn run<A: AudioSource>(
                 drive_bypassed = bypass;
                 let drive = if bypass { DriveSettings::OFF } else { fx_settings.drive };
                 let _ = to_audio.push(Command::Fx(FxChange::Drive(drive)));
+            }
+
+            // Holding - bypasses the compressor.
+            let bypass = down.contains(&Key::Minus);
+            if bypass != comp_bypassed {
+                comp_bypassed = bypass;
+                let comp = if bypass { fx_settings.compressor.off() } else { fx_settings.compressor };
+                let _ = to_audio.push(Command::Fx(FxChange::Compressor(comp)));
             }
 
             // Holding 0 bypasses the pump. It keeps counting while
@@ -453,6 +479,16 @@ pub fn run<A: AudioSource>(
         let stuttering = match (driving, drive_bypassed) {
             (true, true) => format!("DRIVE BYPASSED (9) · {stuttering}"),
             (true, false) => format!("BUS DRIVE · {stuttering}"),
+            _ => stuttering,
+        };
+        let stuttering = match (fx_settings.compressor.is_on(), comp_bypassed) {
+            (true, true) => format!("COMP BYPASSED (-) · {stuttering}"),
+            (true, false) => {
+                let reduction = f32::from_bits(gain_reduction.load(Ordering::Relaxed));
+                let input = f32::from_bits(comp_input.load(Ordering::Relaxed)).max(-99.0);
+                let threshold = fx_settings.compressor.threshold_db;
+                format!("COMP in {input:.0} dB (threshold {threshold:.0}), −{reduction:.0} dB · {stuttering}")
+            }
             _ => stuttering,
         };
         let stuttering = match (fx_settings.pump.is_on(), pump_bypassed) {

@@ -1,0 +1,32 @@
+# A pluck: every note hits and dies away even while the key is held, like a
+# plucked string. A good sound for hearing what a compressor does, since its
+# loudness is always changing:
+#   cargo run --release --bin synth -- play patches/pluck.toml --fx patches/comp_fx.toml
+# Hold - to hear it without the compressor: the tails get shorter, and soft
+# notes (on a MIDI keyboard, play gently) drop away behind loud ones.
+
+[[oscs]]
+wave = "saw"
+
+[[oscs]]
+wave = "square"
+octave = -1
+level = 0.5
+
+[filter]
+cutoff_hz = 400
+resonance = 0.2
+key_tracking = 0.5
+env_amount_hz = 3000  # the bright pluck at the start of each note
+
+[filter_env]
+attack_s = 0.002
+decay_s = 0.25
+sustain = 0.0
+release_s = 0.2
+
+[amp_env]
+attack_s = 0.002
+decay_s = 0.8
+sustain = 0.0
+release_s = 0.3

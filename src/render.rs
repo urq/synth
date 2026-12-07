@@ -169,7 +169,9 @@ mod event_tests {
         let changes = [(0.5, FxChange::Stutter(Some(div(1, 16)))), (0.8, FxChange::Stutter(None))];
         let mut e = Engine::new(PreparedPatch::new(&Patch::default()), 1000.0);
         let with_fx = render_with_fx(&mut e, &events, &changes, &mut fx, 2.0);
-        assert_eq!(with_fx[..500], plain[..500], "untouched before the stutter");
+        // The compressor's lookahead delays the effects by a couple of samples.
+        let d = (crate::fx::compressor::LOOKAHEAD_S * 1000.0).round() as usize;
+        assert_eq!(with_fx[d..500], plain[..500 - d], "untouched before the stutter, just delayed");
         assert_ne!(with_fx[625..750], plain[625..750], "repeating the captured slice after it");
         assert!(fx.is_off(), "let go by the end");
     }

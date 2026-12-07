@@ -21,6 +21,7 @@ use std::path::Path;
 
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
+use synth::fx::compressor::CompressorSettings;
 use synth::fx::gate::Pattern;
 use synth::fx::pump::PumpSettings;
 use synth::fx::tape::TapeMode;
@@ -297,6 +298,95 @@ fn groups() -> Vec<Group> {
                         "soft: slow attack, steady filter",
                         saw(note()).ladder(900.0, 0.0).mul(adsr(0.12, 0.0, 1.0, 0.2)),
                         Play::Each(0.7)
+                    ),
+                ],
+            },
+            Term {
+                name: "compression",
+                means: "Automatic volume control: the loud moments are turned down, so loud and quiet end up closer \
+                        together, and the whole can then be turned up. It makes sounds denser, more even and louder. \
+                        It only changes loudness that changes: on a steady held note it does nothing you can hear. \
+                        Every finished track has been through several compressors.",
+                listen: "A riff where every other note is played much more softly (a fifth of the level). Plain, the \
+                         soft notes almost disappear. Compressed 10:1, they come up nearly level with the loud ones. \
+                         A limiter (50:1) flattens them completely. All three are matched by their loudest moment, \
+                         so you hear the quiet parts rise.",
+                notes: &[
+                    ("A2", 0.25),
+                    ("A2", 0.25),
+                    ("C3", 0.25),
+                    ("A2", 0.25),
+                    ("E3", 0.25),
+                    ("D3", 0.25),
+                    ("C3", 0.25),
+                    ("G2", 0.25),
+                ],
+                tail_s: 0.4,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("plain: loud and soft notes", saw(note())
+                            .ladder(adsr(0.002, 0.3, 0.0, 0.2).scale(3000.0).offset(300.0), 0.2)
+                            .mul(adsr(0.002, 0.6, 0.0, 0.2)).mul(lfo(LfoShape::Square, 2.0).scale(0.4).offset(0.6)), Play::Each(0.9)),
+                    sound!(
+                        "compressed 10:1",
+                        saw(note())
+                            .ladder(adsr(0.002, 0.3, 0.0, 0.2).scale(3000.0).offset(300.0), 0.2)
+                            .mul(adsr(0.002, 0.6, 0.0, 0.2))
+                            .mul(lfo(LfoShape::Square, 2.0).scale(0.4).offset(0.6))
+                            .compress(CompressorSettings { threshold_db: -24.0, ratio: 10.0, attack_ms: 1.0, release_ms: 80.0, makeup_db: 0.0 }),
+                        Play::Each(0.9)
+                    ),
+                    sound!(
+                        "limited 50:1",
+                        saw(note())
+                            .ladder(adsr(0.002, 0.3, 0.0, 0.2).scale(3000.0).offset(300.0), 0.2)
+                            .mul(adsr(0.002, 0.6, 0.0, 0.2))
+                            .mul(lfo(LfoShape::Square, 2.0).scale(0.4).offset(0.6))
+                            .compress(CompressorSettings { threshold_db: -30.0, ratio: 50.0, attack_ms: 0.5, release_ms: 80.0, makeup_db: 0.0 }),
+                        Play::Each(0.9)
+                    ),
+                ],
+            },
+            Term {
+                name: "punch vs sustain",
+                means: "Two jobs a compressor does on plucked and struck sounds, set by its attack. A fast attack \
+                        clamps down at once and holds the whole note down, so its fading tail comes up toward the \
+                        hit: sustain (guitarists use a compressor this way). A slow attack lets each note's first \
+                        few milliseconds through before clamping, so the hit stands out from the body: punch.",
+                listen: "The same riff of plucks: plain; fast attack (0.5 ms), where the notes ring on; slow attack \
+                         (30 ms), where each hit jumps out and the body drops away behind it. Matched by their \
+                         loudest moment.",
+                notes: &[
+                    ("A2", 0.25),
+                    ("A2", 0.25),
+                    ("C3", 0.25),
+                    ("A2", 0.25),
+                    ("E3", 0.25),
+                    ("D3", 0.25),
+                    ("C3", 0.25),
+                    ("G2", 0.25),
+                ],
+                tail_s: 0.4,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("plain", saw(note())
+                            .ladder(adsr(0.002, 0.3, 0.0, 0.2).scale(3000.0).offset(300.0), 0.2)
+                            .mul(adsr(0.002, 0.6, 0.0, 0.2)), Play::Each(0.9)),
+                    sound!(
+                        "fast attack: sustain",
+                        saw(note())
+                            .ladder(adsr(0.002, 0.3, 0.0, 0.2).scale(3000.0).offset(300.0), 0.2)
+                            .mul(adsr(0.002, 0.6, 0.0, 0.2))
+                            .compress(CompressorSettings { threshold_db: -30.0, ratio: 8.0, attack_ms: 0.5, release_ms: 200.0, makeup_db: 0.0 }),
+                        Play::Each(0.9)
+                    ),
+                    sound!(
+                        "slow attack: punch",
+                        saw(note())
+                            .ladder(adsr(0.002, 0.3, 0.0, 0.2).scale(3000.0).offset(300.0), 0.2)
+                            .mul(adsr(0.002, 0.6, 0.0, 0.2))
+                            .compress(CompressorSettings { threshold_db: -30.0, ratio: 8.0, attack_ms: 30.0, release_ms: 200.0, makeup_db: 0.0 }),
+                        Play::Each(0.9)
                     ),
                 ],
             },

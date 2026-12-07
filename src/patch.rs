@@ -573,6 +573,15 @@ mod tests {
     }
 
     #[test]
+    fn pluck_patch_dies_away_while_held() {
+        let p = Patch::from_toml(include_str!("../patches/pluck.toml")).unwrap().clamped();
+        let out = render_note(&mut p.build_voice(), Ctx { freq: 220.0, ..Ctx::new(48_000.0) }, 2.0, 0.3);
+        let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak(&out[..4800]) > 0.1, "it sounds");
+        assert!(peak(&out[90_000..96_000]) < peak(&out[..4800]) * 0.01, "nearly silent by the end of a 2 s hold");
+    }
+
+    #[test]
     fn voice_goes_idle_after_release() {
         let p = Patch::default();
         let mut voice = p.build_voice();
