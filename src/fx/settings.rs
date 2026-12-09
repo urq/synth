@@ -127,6 +127,28 @@ impl FxSettings {
         )
     }
 
+    /// `text` (an effects file) with its gate pattern replaced by this one's,
+    /// in place: every other line, comments included, stays as it was. A
+    /// file with no gate pattern line gets these whole settings instead.
+    pub fn rewrite_gate_pattern(&self, text: &str) -> String {
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        let mut in_gate = false;
+        for line in &mut lines {
+            let t = line.trim_start();
+            if t.starts_with('[') {
+                in_gate = t.starts_with("[gate]");
+            } else if in_gate
+                && t.strip_prefix("pattern").is_some_and(|rest| rest.trim_start().starts_with('='))
+                && let Some(open) = line.find('"')
+                && let Some(close) = line[open + 1..].find('"').map(|i| open + 1 + i)
+            {
+                line.replace_range(open + 1..close, &self.gate.pattern);
+                return lines.join("\n") + "\n";
+            }
+        }
+        self.to_toml()
+    }
+
     /// The EQ bands, ready to send to the audio thread.
     pub fn eq_bands(&self) -> EqBands {
         EqBands::new(&self.eq)
@@ -183,6 +205,17 @@ mod tests {
                 assert!(s.compressor.is_on() && s.pump.is_on(), "{name}: the electro effects are on");
             }
         }
+    }
+
+    #[test]
+    fn saving_the_gate_pattern_keeps_the_rest_of_the_file() {
+        let text =
+            "# my notes\n[pump]\npattern_like = 1\n\n[gate]\nstep = \"1/16\"\npattern = \"xxxx\"  # four chops\n";
+        let mut s = FxSettings::from_toml(text).unwrap_or_default();
+        s.gate.pattern = "x-x.".into();
+        let out = s.rewrite_gate_pattern(text);
+        assert!(out.starts_with("# my notes\n[pump]\npattern_like = 1\n"), "{out}");
+        assert!(out.contains("pattern = \"x-x.\"  # four chops"), "{out}");
     }
 
     #[test]

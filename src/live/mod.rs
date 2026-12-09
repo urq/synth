@@ -444,7 +444,10 @@ pub fn run<A: AudioSource>(
                 }
                 match &fx_file {
                     Some(path) => {
-                        if let Err(e) = std::fs::write(path, fx_settings.to_toml()) {
+                        // Only the pattern line changes; comments and the
+                        // rest of the file are kept.
+                        let text = std::fs::read_to_string(path).unwrap_or_default();
+                        if let Err(e) = std::fs::write(path, fx_settings.rewrite_gate_pattern(&text)) {
                             eprintln!("couldn't save {}: {e}", path.display());
                         }
                     }
