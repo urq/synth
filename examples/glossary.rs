@@ -22,6 +22,7 @@ use std::path::Path;
 use synth::drums::{clap_bursts, kick};
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
+use synth::filter::FilterMode;
 use synth::fx::compressor::CompressorSettings;
 use synth::fx::gate::Pattern;
 use synth::fx::pump::PumpSettings;
@@ -688,6 +689,78 @@ fn groups() -> Vec<Group> {
         intro: "Words for what the filter itself adds, especially its resonance: the peak it makes at the cutoff \
                 frequency.",
         terms: vec![
+            Term {
+                name: "low-pass vs high-pass vs band-pass",
+                means: "The three things a filter can keep. A low-pass keeps what's below the cutoff: the classic \
+                        synth filter, warm and dark as it closes. A high-pass keeps what's above: thin, small and \
+                        tinny, and the usual way to clear the low end so a bass has room. A band-pass keeps a band \
+                        around the cutoff: the telephone, radio or bullhorn sound.",
+                listen: "The same saw through the same ladder at 800 Hz, three ways. In the spectra: the low-pass \
+                         keeps the left (low) side, the high-pass the right, the band-pass a hump in the middle.",
+                notes: &[("A2", 2.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("low-pass", saw(note()).ladder_mode(800.0, 0.0, FilterMode::Lowpass).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                    sound!("high-pass", saw(note()).ladder_mode(800.0, 0.0, FilterMode::Highpass).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                    sound!("band-pass", saw(note()).ladder_mode(800.0, 0.0, FilterMode::Bandpass).mul(adsr(0.01, 0.0, 1.0, 0.25))),
+                ],
+            },
+            Term {
+                name: "wah",
+                means: "A resonant band-pass whose cutoff sweeps up and down, so a narrow band of the sound moves \
+                        between low and high: it sounds like a voice saying 'wah' (or 'wow'). The guitar wah pedal \
+                        is exactly this, swept by foot.",
+                listen: "A held saw through a resonant band-pass, its cutoff swept between about 350 Hz and 2.8 kHz by \
+                         a slow LFO, then a faster one.",
+                notes: &[("A2", 3.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "slow wah",
+                        saw(note())
+                            .ladder_mode(transpose(1000.0, lfo(LfoShape::Sine, 0.7).scale(1.5)), 0.7, FilterMode::Bandpass)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                    sound!(
+                        "fast wah",
+                        saw(note())
+                            .ladder_mode(transpose(1000.0, lfo(LfoShape::Sine, 4.0).scale(1.5)), 0.7, FilterMode::Bandpass)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                ],
+            },
+            Term {
+                name: "high-pass build-up",
+                means: "A high-pass cutoff rising slowly over several bars, draining the bass and warmth out of the \
+                        music until only a thin, fizzy top is left, building tension. Then at the drop the filter \
+                        snaps open and the low end crashes back in. Used in nearly every dance track.",
+                listen: "A chord held for four seconds while a high-pass climbs from 60 Hz to 4 kHz: full, then \
+                         thinner and thinner. Compare a low-pass falling the same way, which goes dark and muffled \
+                         instead of thin.",
+                notes: &[("C3", 4.0)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!(
+                        "high-pass rising: thinner",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder_mode(transpose(60.0, adsr(4.0, 0.0, 1.0, 0.1).scale(6.0)), 0.3, FilterMode::Highpass)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                    sound!(
+                        "low-pass falling: darker",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder_mode(transpose(12000.0, adsr(4.0, 0.0, 1.0, 0.1).scale(-6.0)), 0.3, FilterMode::Lowpass)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.25))
+                    ),
+                ],
+            },
             Term {
                 name: "resonant vs flat",
                 means: "Resonance boosts the frequencies right at the cutoff, making a vocal, whistling peak that \

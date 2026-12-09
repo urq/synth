@@ -190,11 +190,43 @@ impl<S: Signal, C: Signal> Signal for HighPass<S, C> {
 //
 // Solving the loop exactly, instead of waiting a sample, keeps the cutoff
 // where it should be and k = 4 the threshold at every cutoff.
+//
+// ## High-pass and band-pass from the same ladder
+//
+// Each stage is a one-pole low-pass, so tapping the stages one by one gives
+// the signal low-passed once, twice, three and four times: y₁ to y₄. Mixing
+// those taps (with u, the signal going into the first stage) gives other
+// filters from the same circuit, the way the Oberheim Xpander and many
+// "multimode" Moog-style filters do it:
+//
+// - A one-pole **high-pass** is "the input minus its low-pass": (1 − L). Four
+//   of them in a row, (1 − L)⁴, multiply out to u − 4y₁ + 6y₂ − 4y₃ + y₄: the
+//   highs kept, the lows falling away at 24 dB per octave below the cutoff.
+// - Two low-passes and two high-passes, L²(1 − L)², give a **band-pass**:
+//   y₂ − 2y₃ + y₄, times 4 so the middle of the band comes out at full level.
+//   Only a band around the cutoff gets through, falling 12 dB per octave on
+//   each side.
+//
+// The feedback loop is untouched, so resonance still makes its peak right at
+// the cutoff in every mode.
 
 /// How hard the signal must push before the saturator bends. Large enough
 /// that normal levels pass almost untouched; the curve only bites when
 /// resonance builds the loop signal up.
 const HEADROOM: f32 = 3.0;
+
+/// Which part of the spectrum the ladder lets through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterMode {
+    /// Below the cutoff: the classic Moog sound. Darker as the cutoff falls.
+    #[default]
+    Lowpass,
+    /// Above the cutoff: thinner and thinner as the cutoff rises.
+    Highpass,
+    /// A band around the cutoff: the telephone or radio sound.
+    Bandpass,
+}
 
 /// A Moog-style 4-pole (24 dB/octave) resonant low-pass filter.
 ///
@@ -208,11 +240,22 @@ pub struct Ladder<S, C, R> {
     resonance: R,
     /// Each stage's stored state (its "capacitor").
     stages: [f32; 4],
+    mode: FilterMode,
 }
 
 /// A Moog-style ladder low-pass on `input`. See [`Ladder`].
 pub fn ladder<S: Signal, C: Signal, R: Signal>(input: S, cutoff_hz: C, resonance: R) -> Ladder<S, C, R> {
-    Ladder { input, cutoff: cutoff_hz, resonance, stages: [0.0; 4] }
+    ladder_mode(input, cutoff_hz, resonance, FilterMode::Lowpass)
+}
+
+/// The ladder as a low-pass, high-pass or band-pass (see the notes above).
+pub fn ladder_mode<S: Signal, C: Signal, R: Signal>(
+    input: S,
+    cutoff_hz: C,
+    resonance: R,
+    mode: FilterMode,
+) -> Ladder<S, C, R> {
+    Ladder { input, cutoff: cutoff_hz, resonance, stages: [0.0; 4], mode }
 }
 
 impl<S: Signal, C: Signal, R: Signal> Signal for Ladder<S, C, R> {
@@ -231,16 +274,23 @@ impl<S: Signal, C: Signal, R: Signal> Signal for Ladder<S, C, R> {
         let predicted = (g4 * x + s) / (1.0 + k * g4);
 
         // Feedback, softly limited where the real transistors would saturate.
-        let mut signal = HEADROOM * ((x - k * predicted) / HEADROOM).tanh();
+        let u = HEADROOM * ((x - k * predicted) / HEADROOM).tanh();
 
-        // Run the four trapezoidal one-pole stages.
-        for st in &mut self.stages {
+        // Run the four trapezoidal one-pole stages, keeping each one's
+        // output: the taps y₁ to y₄.
+        let mut y = [0.0; 4];
+        let mut signal = u;
+        for (st, tap) in self.stages.iter_mut().zip(&mut y) {
             let v = big_g * (signal - *st);
-            let y = v + *st;
-            *st = y + v;
-            signal = y;
+            *tap = v + *st;
+            *st = *tap + v;
+            signal = *tap;
         }
-        signal
+        match self.mode {
+            FilterMode::Lowpass => y[3],
+            FilterMode::Highpass => u - 4.0 * y[0] + 6.0 * y[1] - 4.0 * y[2] + y[3],
+            FilterMode::Bandpass => 4.0 * (y[1] - 2.0 * y[2] + y[3]),
+        }
     }
 }
 
@@ -308,6 +358,39 @@ mod tests {
         let spec = crate::plot::spectrum_db(second, RATE);
         let (hz, _) = spec.into_iter().fold((0.0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
         assert!((900.0..=1100.0).contains(&hz), "rings at {hz} Hz");
+    }
+
+    fn mode_gain(hz: f32, mode: FilterMode) -> f32 {
+        gain_db_at(move |s| ladder_mode(s, 1000.0, 0.0, mode).boxed(), hz, RATE)
+    }
+
+    #[test]
+    fn highpass_keeps_highs_and_cuts_lows_at_24_db_per_octave() {
+        let g = mode_gain(8000.0, FilterMode::Highpass);
+        assert!(g.abs() <= 1.0, "{g:.2} dB at 8 kHz, well above the cutoff");
+        let drop = mode_gain(250.0, FilterMode::Highpass) - mode_gain(125.0, FilterMode::Highpass);
+        assert!((20.0..=28.0).contains(&drop), "{drop:.2} dB per octave below the cutoff");
+    }
+
+    #[test]
+    fn bandpass_peaks_at_the_cutoff_and_falls_both_ways() {
+        let (low, mid, high) = (
+            mode_gain(125.0, FilterMode::Bandpass),
+            mode_gain(1000.0, FilterMode::Bandpass),
+            mode_gain(8000.0, FilterMode::Bandpass),
+        );
+        assert!(mid.abs() <= 1.5, "{mid:.2} dB at the cutoff");
+        // Three octaves out, about 25 dB down on each side: 12 dB per octave
+        // is only reached well away from the cutoff, gentler close to it.
+        assert!(low < mid - 20.0 && high < mid - 20.0, "125 Hz {low:.1} dB, 8 kHz {high:.1} dB");
+    }
+
+    #[test]
+    fn resonance_peaks_at_the_cutoff_in_every_mode() {
+        for mode in [FilterMode::Highpass, FilterMode::Bandpass] {
+            let gain = |res: f32| gain_db_at(move |s| ladder_mode(s, 1000.0, res, mode).boxed(), 1000.0, RATE);
+            assert!(gain(0.85) > gain(0.0) + 6.0, "{mode:?}: {:.1} vs {:.1} dB", gain(0.85), gain(0.0));
+        }
     }
 
     #[test]

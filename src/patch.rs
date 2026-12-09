@@ -13,7 +13,7 @@
 //! | Controllers      | `glide_s`, `voice_mode` (used from the engine step) | –      |
 //! | Oscillator bank  | `[[oscs]]` ×3: `wave`, `octave`, `detune_cents`, `pulse_width`, `low_freq_mode` | [`osc`] |
 //! | Mixer            | each osc's `level`, `noise_level`      | sums                |
-//! | Filter           | `[filter]`: `cutoff_hz`, `resonance` ("emphasis"), `env_amount_hz` ("amount of contour"), `key_tracking` ("keyboard control") | [`ladder`] |
+//! | Filter           | `[filter]`: `cutoff_hz`, `resonance` ("emphasis"), `env_amount_hz` ("amount of contour"), `key_tracking` ("keyboard control"), and `mode` (`lowpass`, `highpass` or `bandpass`; the Minimoog only had low-pass) | [`ladder`] |
 //! | Filter contour   | `[filter_env]`                          | [`adsr`]            |
 //! | Loudness contour | `[amp_env]`                             | [`adsr`]            |
 //! | Modulation       | `[modulation]`: `source` (LFO, osc 3, or noise) into `to_pitch` and/or `to_cutoff`; `[lfo]` | [`lfo`] |
@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::Voice;
 use crate::env::{adsr, Adsr};
-use crate::filter::{ladder, Ladder};
+use crate::filter::{ladder_mode, FilterMode, Ladder};
 use crate::lfo::{lfo, Lfo, LfoShape, Rate};
 use crate::noise::{white_noise, WhiteNoise};
 use crate::osc::{osc, transpose, Osc, Waveform};
@@ -116,6 +116,8 @@ pub struct OscParams {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilterParams {
+    /// Low-pass (the Minimoog's only mode), high-pass or band-pass.
+    pub mode: FilterMode,
     pub cutoff_hz: f32,
     /// 0 to 1 (1 = the edge of self-oscillation).
     pub resonance: f32,
@@ -246,7 +248,7 @@ impl Default for OscParams {
 
 impl Default for FilterParams {
     fn default() -> Self {
-        Self { cutoff_hz: 5000.0, resonance: 0.0, env_amount_hz: 0.0, key_tracking: 0.0 }
+        Self { mode: FilterMode::Lowpass, cutoff_hz: 5000.0, resonance: 0.0, env_amount_hz: 0.0, key_tracking: 0.0 }
     }
 }
 
@@ -378,7 +380,7 @@ impl Patch {
             noise_out: noise_out.clone(),
         };
         let graph = MoogVoice {
-            filter: ladder(mixer, cutoff.clone(), self.filter.resonance),
+            filter: ladder_mode(mixer, cutoff.clone(), self.filter.resonance, self.filter.mode),
             filter_env: self.filter_env.build(),
             lfo: self.lfo.build(),
             pitch_mod,
@@ -474,6 +476,13 @@ mod tests {
         assert!(p.lfo.retrigger);
         let err = Patch::from_toml("[lfo]\nsync = \"1/7x\"").unwrap_err();
         assert!(err.to_string().contains("1/7x"), "{err}");
+    }
+
+    #[test]
+    fn filter_mode_parses_and_defaults_to_lowpass() {
+        assert_eq!(Patch::from_toml("[filter]\nmode = \"bandpass\"").unwrap().filter.mode, FilterMode::Bandpass);
+        assert_eq!(Patch::default().filter.mode, FilterMode::Lowpass, "existing patches sound the same");
+        assert!(Patch::from_toml("[filter]\nmode = \"notch\"").is_err());
     }
 
     #[test]

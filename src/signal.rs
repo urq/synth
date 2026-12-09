@@ -163,6 +163,17 @@ pub trait SignalExt: Signal + Sized {
         crate::filter::ladder(self, cutoff_hz, resonance)
     }
 
+    /// Run through the ladder as a low-pass, high-pass or band-pass. See
+    /// [`crate::filter::FilterMode`].
+    fn ladder_mode<C: Signal, R: Signal>(
+        self,
+        cutoff_hz: C,
+        resonance: R,
+        mode: crate::filter::FilterMode,
+    ) -> crate::filter::Ladder<Self, C, R> {
+        crate::filter::ladder_mode(self, cutoff_hz, resonance, mode)
+    }
+
     /// Slide toward each new value instead of jumping: on a frequency
     /// signal like `note()`, that's glide (portamento). See [`crate::glide`].
     fn glide(self, time_s: f32) -> crate::glide::Glided<Self> {
