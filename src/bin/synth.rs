@@ -338,8 +338,24 @@ fn file_name(path: &Path) -> String {
 
 fn load_patch(path: &Path) -> anyhow::Result<Patch> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let patch = Patch::from_toml(&text).with_context(|| format!("in {}", path.display()))?;
-    Ok(patch.clamped())
+    match Patch::from_toml(&text) {
+        Ok(patch) => Ok(patch.clamped()),
+        // Effects files and patterns are TOML too; say so rather than
+        // complain about their fields.
+        Err(_) if FxSettings::from_toml(&text).is_ok() => bail!(
+            "{} is an effects file, not a patch: pass it with --fx, after a patch, e.g.\n  \
+             synth play patches/bass.toml --fx {}",
+            path.display(),
+            path.display()
+        ),
+        Err(_) if Pattern::from_toml(&text).is_ok() => bail!(
+            "{} is a pattern, not a patch: pass it with --pattern, after a patch, e.g.\n  \
+             synth play patches/bass.toml --pattern {}",
+            path.display(),
+            path.display()
+        ),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("in {}", path.display()))),
+    }
 }
 
 /// Events for a chord: every note starts at 0 and is released at `hold`.
