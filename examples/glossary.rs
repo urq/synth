@@ -188,6 +188,48 @@ fn groups() -> Vec<Group> {
                 ],
             },
             Term {
+                name: "bell EQ (boost and cut)",
+                means: "An equalizer band that turns one region of the spectrum up (a boost) or down (a cut), shaped \
+                        like a bell around its frequency; Q sets how narrow. Engineers mostly cut to fix things (boxy \
+                        around 300–500 Hz, honky near 1 kHz, harsh whistles higher up) and boost broadly to flatter. \
+                        To find a problem, boost a narrow band a lot and sweep it until the problem jumps out, then \
+                        cut it there.",
+                listen: "A bright saw chord: flat; a broad +9 dB at 1 kHz (honky, nasal, like a megaphone); −9 dB at \
+                         400 Hz (less boxy: clearer, a little thinner); a narrow +12 dB at 1 kHz (one ringing \
+                         whistle); a narrow boost swept from 200 Hz up to 5 kHz. Watch the hump or dip in the spectra.",
+                notes: &[("C3", 3.5)],
+                tail_s: 0.3,
+                view: View::Spectrum,
+                sounds: vec![
+                    sound!("flat", saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(6000.0, 0.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!("+9 dB at 1 kHz, Q 1: honky", saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(6000.0, 0.0).bell(1000.0, 9.0, 1.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!("−9 dB at 400 Hz, Q 1.5: less boxy", saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(6000.0, 0.0).bell(400.0, -9.0, 1.5).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!("+12 dB at 1 kHz, Q 10: a whistle", saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(6000.0, 0.0).bell(1000.0, 12.0, 10.0).mul(adsr(0.01, 0.0, 1.0, 0.3))),
+                    sound!(
+                        "a narrow boost, swept",
+                        saw(note())
+                            .add(saw(note().scale(1.2599)))
+                            .add(saw(note().scale(1.4983)))
+                            .ladder(6000.0, 0.0)
+                            .bell(transpose(200.0, adsr(3.5, 0.0, 1.0, 0.1).scale(4.6)), 12.0, 6.0)
+                            .mul(adsr(0.01, 0.0, 1.0, 0.3)),
+                        Play::Legato
+                    ),
+                ],
+            },
+            Term {
                 name: "hollow",
                 means: "A sound missing its even harmonics: it sounds woody, reedy or clarinet-like, as if \
                         it has a hole in the middle.",

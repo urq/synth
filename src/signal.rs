@@ -174,6 +174,12 @@ pub trait SignalExt: Signal + Sized {
         crate::filter::ladder_mode(self, cutoff_hz, resonance, mode)
     }
 
+    /// Boost or cut a band around `freq_hz` by `gain_db`, `q` narrow: a
+    /// bell EQ band. The frequency can move. See [`crate::fx::eq`].
+    fn bell<F: Signal>(self, freq_hz: F, gain_db: f32, q: f32) -> crate::fx::eq::Bell<Self, F> {
+        crate::fx::eq::Bell { input: self, freq: freq_hz, gain_db, q, state: Default::default() }
+    }
+
     /// Slide toward each new value instead of jumping: on a frequency
     /// signal like `note()`, that's glide (portamento). See [`crate::glide`].
     fn glide(self, time_s: f32) -> crate::glide::Glided<Self> {

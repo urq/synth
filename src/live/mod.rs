@@ -30,6 +30,7 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::engine::PreparedPatch;
 use crate::fx::drive::DriveSettings;
+use crate::fx::eq::EqBands;
 use crate::fx::gate::Pattern;
 use crate::fx::settings::FxSettings;
 use crate::fx::tape::TapeMode;
@@ -168,6 +169,9 @@ pub fn run<A: AudioSource>(
     // Bus drive comes from the effects file; holding 9 bypasses it.
     let mut drive_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Drive(fx_settings.drive)));
+    // The EQ too; holding [ bypasses it.
+    let mut eq_bypassed = false;
+    let _ = to_audio.push(Command::Fx(FxChange::Eq(fx_settings.eq_bands())));
     // The compressor too; holding - bypasses it.
     let mut comp_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Compressor(fx_settings.compressor)));
@@ -256,6 +260,12 @@ pub fn run<A: AudioSource>(
             println!("Hold 5: tape stop (over one beat). Hold 6: reverse the last beat.");
             if fx_settings.drive.shape != crate::patch::DriveShape::Off {
                 println!("Bus drive is on (from the effects file). Hold 9 to hear without it.");
+            }
+            if !fx_settings.eq.is_empty() {
+                println!(
+                    "The EQ is on ({} band(s), from the effects file). Hold [ to hear without it.",
+                    fx_settings.eq.len()
+                );
             }
             if fx_settings.compressor.is_on() {
                 println!("The compressor is on (from the effects file); the title shows how many dB it's taking off. Hold - to hear without it.");
@@ -368,6 +378,8 @@ pub fn run<A: AudioSource>(
                         if !drive_bypassed {
                             let _ = to_audio.push(Command::Fx(FxChange::Drive(s.drive)));
                         }
+                        let eq = if eq_bypassed { EqBands::default() } else { s.eq_bands() };
+                        let _ = to_audio.push(Command::Fx(FxChange::Eq(eq)));
                         let comp = if comp_bypassed { s.compressor.off() } else { s.compressor };
                         let _ = to_audio.push(Command::Fx(FxChange::Compressor(comp)));
                         let sc = if sidechain_bypassed { s.sidechain.off() } else { s.sidechain };
@@ -424,6 +436,14 @@ pub fn run<A: AudioSource>(
                 drive_bypassed = bypass;
                 let drive = if bypass { DriveSettings::OFF } else { fx_settings.drive };
                 let _ = to_audio.push(Command::Fx(FxChange::Drive(drive)));
+            }
+
+            // Holding [ bypasses the EQ.
+            let bypass = down.contains(&Key::LeftBracket);
+            if bypass != eq_bypassed {
+                eq_bypassed = bypass;
+                let eq = if bypass { EqBands::default() } else { fx_settings.eq_bands() };
+                let _ = to_audio.push(Command::Fx(FxChange::Eq(eq)));
             }
 
             // Holding - bypasses the compressor.
@@ -560,6 +580,11 @@ pub fn run<A: AudioSource>(
         let stuttering = match (driving, drive_bypassed) {
             (true, true) => format!("DRIVE BYPASSED (9) · {stuttering}"),
             (true, false) => format!("BUS DRIVE · {stuttering}"),
+            _ => stuttering,
+        };
+        let stuttering = match (!fx_settings.eq.is_empty(), eq_bypassed) {
+            (true, true) => format!("EQ BYPASSED ([) · {stuttering}"),
+            (true, false) => format!("EQ · {stuttering}"),
             _ => stuttering,
         };
         let stuttering = match (fx_settings.compressor.is_on(), comp_bypassed) {

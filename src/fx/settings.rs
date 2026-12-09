@@ -11,6 +11,11 @@
 //! shape = "soft"                   # bus drive: off, soft, hard or fold
 //! amount = 4                       # see crate::fx::drive
 //!
+//! [[eq]]                           # up to 4 bell bands; see crate::fx::eq
+//! freq_hz = 400
+//! gain_db = -4
+//! q = 1.5
+//!
 //! [compressor]
 //! threshold_db = -18               # ratio 1 is off; see crate::fx::compressor
 //! ratio = 4
@@ -38,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fx::compressor::CompressorSettings;
 use crate::fx::drive::DriveSettings;
+use crate::fx::eq::{BellBand, EqBands, MAX_BANDS};
 use crate::fx::gate::Pattern;
 use crate::fx::pump::PumpSettings;
 use crate::tempo::{div, Division};
@@ -46,6 +52,8 @@ use crate::tempo::{div, Division};
 #[serde(default, deny_unknown_fields)]
 pub struct FxSettings {
     pub drive: DriveSettings,
+    /// Bell bands on the mix bus, up to four.
+    pub eq: Vec<BellBand>,
     pub compressor: CompressorSettings,
     pub sidechain: CompressorSettings,
     pub pump: PumpSettings,
@@ -71,22 +79,31 @@ impl FxSettings {
     /// (with what's wrong) rather than played.
     pub fn from_toml(text: &str) -> Result<Self, String> {
         let s: FxSettings = toml::from_str(text).map_err(|e| e.to_string())?;
+        if s.eq.len() > MAX_BANDS {
+            return Err(format!("{} [[eq]] bands; the most is {MAX_BANDS}", s.eq.len()));
+        }
         Pattern::parse(&s.gate.pattern, s.gate.step)?;
         Ok(s)
     }
 
     /// The settings as a file, with a reminder of the notation.
     pub fn to_toml(&self) -> String {
+        let eq: String = self
+            .eq
+            .iter()
+            .map(|b| format!("[[eq]]\nfreq_hz = {}\ngain_db = {}\nq = {}\n\n", b.freq_hz, b.gain_db, b.q))
+            .collect();
         format!(
             "# Effect settings for `synth play --fx`. The play window's step grid saves\n\
              # here; edits to this file are picked up while it plays.\n\
              #   drive shape: off, soft, hard or fold, distorting the whole mix\n\
+             #   eq: up to four bell bands, each freq_hz, gain_db (+ boost, - cut) and q (higher is narrower)\n\
              #   compressor ratio: 1 is off, 4 firm, 20 and up a limiter\n\
              #   sidechain: a compressor on the music that listens to the kick (play with --drums)\n\
              #   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover\n\
              #   pattern: x starts a pulse, - holds it through the step, . is a rest\n\n\
              [drive]\nshape = \"{}\"\namount = {}\n\n\
-             [compressor]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
+             {eq}[compressor]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
              [sidechain]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
              [pump]\nrate = \"{}\"\ndepth = {}\nrelease = {}\n\n\
              [gate]\nstep = \"{}\"\npattern = \"{}\"\n",
@@ -110,6 +127,11 @@ impl FxSettings {
         )
     }
 
+    /// The EQ bands, ready to send to the audio thread.
+    pub fn eq_bands(&self) -> EqBands {
+        EqBands::new(&self.eq)
+    }
+
     /// Key 7's gate pattern.
     pub fn gate_pattern(&self) -> Pattern {
         Pattern::parse(&self.gate.pattern, self.gate.step).expect("checked when loaded")
@@ -124,6 +146,10 @@ mod tests {
     fn round_trips_through_its_own_file() {
         let s = FxSettings {
             drive: DriveSettings { shape: crate::patch::DriveShape::Fold, amount: 2.5 },
+            eq: vec![
+                BellBand { freq_hz: 400.0, gain_db: -4.0, q: 1.5 },
+                BellBand { freq_hz: 4000.0, gain_db: 2.5, q: 0.7 },
+            ],
             compressor: CompressorSettings {
                 threshold_db: -24.0,
                 ratio: 8.0,
@@ -157,6 +183,12 @@ mod tests {
                 assert!(s.compressor.is_on() && s.pump.is_on(), "{name}: the electro effects are on");
             }
         }
+    }
+
+    #[test]
+    fn too_many_eq_bands_is_an_error() {
+        let five = "[[eq]]\n".repeat(5);
+        assert!(FxSettings::from_toml(&five).unwrap_err().contains("the most is 4"));
     }
 
     #[test]

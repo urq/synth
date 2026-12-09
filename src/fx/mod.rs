@@ -8,6 +8,7 @@
 
 pub mod compressor;
 pub mod drive;
+pub mod eq;
 pub mod gate;
 pub mod pump;
 pub mod settings;
@@ -17,6 +18,7 @@ pub mod tape;
 use crate::event::NoteEvent;
 use crate::fx::compressor::{Compressor, CompressorSettings};
 use crate::fx::drive::DriveSettings;
+use crate::fx::eq::{Eq, EqBands};
 use crate::fx::gate::{Gate, Pattern};
 use crate::fx::pump::{Pump, PumpSettings};
 use crate::fx::stutter::Stutter;
@@ -51,6 +53,8 @@ impl Parts {
 pub enum FxChange {
     /// Distort the whole mix with these settings (`DriveSettings::OFF` for none).
     Drive(DriveSettings),
+    /// EQ the mix with these bell bands (none for flat).
+    Eq(EqBands),
     /// Compress the mix with these settings (`CompressorSettings::OFF` for none).
     Compressor(CompressorSettings),
     /// Duck the music by the kick drum with these settings: the sidechain.
@@ -65,8 +69,9 @@ pub enum FxChange {
     Tape(Option<TapeMode>),
 }
 
-/// Every effect, in order: the kick's sidechain, then bus drive, compressor,
-/// pump, gate, stutter, tape. The sidechain works on the music alone, before
+/// Every effect, in order: the kick's sidechain, then bus drive, EQ,
+/// compressor, pump, gate, stutter, tape. EQ before the compressor is the
+/// usual order: shape the sound, then control its level. The sidechain works on the music alone, before
 /// the drums join it (the kick mustn't duck itself). The drive comes next so
 /// it works on the whole mix as played, then the compressor and the pump, as
 /// they'd sit on a mix bus. The gate chops
@@ -81,6 +86,7 @@ pub enum FxChange {
 pub struct Chain {
     sidechain: Compressor,
     drive: DriveSettings,
+    eq: Eq,
     compressor: Compressor,
     pump: Pump,
     /// Which keys are down, to notice the first note after a silence.
@@ -104,6 +110,7 @@ impl Chain {
         Self {
             sidechain: Compressor::new(sample_rate),
             drive: DriveSettings::OFF,
+            eq: Eq::new(sample_rate),
             compressor: Compressor::new(sample_rate),
             pump: Pump::new(sample_rate),
             held: [false; 128],
@@ -117,6 +124,7 @@ impl Chain {
     pub fn apply(&mut self, change: FxChange) {
         match change {
             FxChange::Drive(d) => self.drive = d,
+            FxChange::Eq(bands) => self.eq.set(bands.as_slice()),
             FxChange::Compressor(c) => self.compressor.set(c),
             FxChange::Sidechain(c) => self.sidechain.set(c),
             FxChange::Pump(p) => self.pump.set(p, self.bpm),
@@ -148,7 +156,7 @@ impl Chain {
     /// Music and drums through every effect, the kick keying the sidechain.
     pub fn process_parts(&mut self, p: Parts) -> f32 {
         let x = self.sidechain.process_keyed(p.music, p.kick) + p.drums;
-        let x = self.pump.process(self.compressor.process(self.drive.process(x)));
+        let x = self.pump.process(self.compressor.process(self.eq.process(self.drive.process(x))));
         self.tape.process(self.stutter.process(self.gate.process(x)))
     }
 

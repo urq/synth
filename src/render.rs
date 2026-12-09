@@ -132,6 +132,7 @@ pub fn render_pattern(patch: &Patch, pattern: Pattern, fx: &FxSettings, bpm: f32
     let mut band = Band { engine, drums: DrumKit::new(rate), fx: Chain::new(rate, bpm) };
     for change in [
         FxChange::Drive(fx.drive),
+        FxChange::Eq(fx.eq_bands()),
         FxChange::Compressor(fx.compressor),
         FxChange::Sidechain(fx.sidechain),
         FxChange::Pump(fx.pump),
