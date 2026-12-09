@@ -6,9 +6,14 @@
 
 use std::path::Path;
 
+use crate::drums::DrumKit;
 use crate::engine::Engine;
+use crate::engine::PreparedPatch;
 use crate::event::NoteEvent;
-use crate::fx::{Chain, FxChange};
+use crate::fx::settings::FxSettings;
+use crate::fx::{Chain, FxChange, Parts};
+use crate::patch::Patch;
+use crate::sequencer::{Pattern, Player, Sequencer};
 use crate::signal::{Ctx, Signal};
 
 /// Run `sig` for `seconds` and collect its samples.
@@ -98,6 +103,59 @@ pub fn render_with_fx(
     out
 }
 
+/// A synth and the drums, which a sequencer plays into: the offline
+/// version of `synth play --pattern`.
+struct Band {
+    engine: Engine,
+    drums: DrumKit,
+    fx: Chain,
+}
+
+impl Player for Band {
+    fn drum(&mut self, key: u8, velocity: f32) {
+        self.drums.handle(NoteEvent::On { key, velocity });
+        self.fx.note(NoteEvent::On { key, velocity });
+    }
+
+    fn note(&mut self, ev: NoteEvent) {
+        self.engine.handle(ev);
+        self.fx.note(ev);
+    }
+}
+
+/// Play a pattern on a patch and the drum kit for `bars` bars of 4/4,
+/// through the effects in `fx` (drive, compressor, sidechain and pump; the
+/// gate and the glitches are played live), then let it ring out.
+pub fn render_pattern(patch: &Patch, pattern: Pattern, fx: &FxSettings, bpm: f32, bars: u32, rate: f32) -> Vec<f32> {
+    let mut engine = Engine::new(PreparedPatch::new(patch), rate);
+    engine.set_tempo(bpm);
+    let mut band = Band { engine, drums: DrumKit::new(rate), fx: Chain::new(rate, bpm) };
+    for change in [
+        FxChange::Drive(fx.drive),
+        FxChange::Compressor(fx.compressor),
+        FxChange::Sidechain(fx.sidechain),
+        FxChange::Pump(fx.pump),
+    ] {
+        band.fx.apply(change);
+    }
+    let mut seq = Sequencer::new(rate, bpm);
+    seq.set_pattern(pattern);
+    seq.start();
+    let playing = (bars as f32 * 4.0 * 60.0 / bpm * rate) as usize;
+    let tail = rate as usize; // a second to ring out
+    let mut out = Vec::with_capacity(playing + tail);
+    for i in 0..playing + tail {
+        if i == playing {
+            seq.stop(&mut band);
+        }
+        seq.tick(&mut band);
+        let (drums, kick) = band.drums.next_parts();
+        let music = band.engine.next_sample();
+        out.push(band.fx.process_parts(Parts { music, drums, kick }));
+    }
+    out
+}
+
 /// Write mono samples to a 32-bit float WAV file, creating parent folders.
 ///
 /// Float WAV stores our −1.0..1.0 numbers exactly, with no conversion to
@@ -174,6 +232,21 @@ mod event_tests {
         assert_eq!(with_fx[d..500], plain[..500 - d], "untouched before the stutter, just delayed");
         assert_ne!(with_fx[625..750], plain[625..750], "repeating the captured slice after it");
         assert!(fx.is_off(), "let go by the end");
+    }
+
+    #[test]
+    fn a_rendered_pattern_hits_on_the_beat() {
+        use crate::fx::settings::FxSettings;
+        use crate::sequencer::Pattern;
+        let rate = 48_000.0;
+        let pattern = Pattern::from_toml(r#"kick = "x...""#).unwrap(); // a kick every beat
+        let out = render_pattern(&Patch::default(), pattern, &FxSettings::default(), 120.0, 1, rate);
+        let beat = 24_000;
+        for b in 0..4 {
+            let start = out[b * beat..].iter().position(|x| x.abs() > 0.05).unwrap() + b * beat;
+            // The drums come out one lookahead late: 2 ms, 96 samples.
+            assert!((b * beat..b * beat + 200).contains(&start), "beat {b}: the kick starts at {start}");
+        }
     }
 
     #[test]

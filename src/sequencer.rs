@@ -1,0 +1,393 @@
+//! # Step sequencer: patterns that play themselves
+//!
+//! A **step sequencer** divides a bar into equal steps (usually sixteen
+//! sixteenth notes) and, for each step, says what plays: a grid you fill in
+//! rather than notes you perform. It's how drum machines have always been
+//! programmed, and how most dance music's basslines and riffs are written:
+//! a loop, changed a step at a time until it grooves.
+//!
+//! A pattern here is a small TOML file with one row per drum and one row of
+//! notes for the synth, each with one entry per step:
+//!
+//! ```toml
+//! step = "1/16"                        # how long each step is
+//! kick       = "X...x...X...x..."      # x a hit, X an accented (harder) hit, . nothing
+//! snare      = "................"
+//! clap       = "....x.......x..."
+//! closed_hat = "..x...x...x...x."
+//! open_hat   = "................"
+//! notes      = "A1 - . A1  . . C2 .  A1 - . E2  . G1 A1 ."
+//! ```
+//!
+//! Drum rows are one character per step (spaces are ignored, so you can
+//! group them by beat). `notes` is one word per step: a note name plays it,
+//! `-` holds the note before it through this step, `.` is a rest, and
+//! `C3+E3+G3` plays a chord. A note stops a little before its step ends
+//! (unless the next step holds it), so repeated notes are heard as separate
+//! notes rather than one long one. Rows left out, or left empty, are silent.
+//!
+//! The sequencer runs on the audio thread, so every hit lands on its exact
+//! sample, and it counts steps with a fractional part (like the gate), so
+//! it never drifts from the tempo however long it plays.
+
+use crate::event::{key_from_name, NoteEvent};
+use crate::tempo::{div, Division};
+
+/// The longest pattern: two bars of sixteenths.
+pub const MAX_STEPS: usize = 32;
+/// The most notes in one chord.
+pub const MAX_CHORD: usize = 4;
+/// A note stops this far through its last step (unless the next holds it).
+const NOTE_LENGTH: f64 = 0.85;
+/// Velocity of a plain hit and an accented one.
+const HIT: f32 = 0.75;
+const ACCENT: f32 = 1.0;
+
+/// The drum rows, in order, with the General MIDI key each plays (see
+/// [`crate::drums::Drum::for_key`]).
+pub const DRUM_ROWS: [(&str, u8); 5] =
+    [("kick", 36), ("snare", 38), ("clap", 39), ("closed_hat", 42), ("open_hat", 46)];
+
+/// What the notes row does on one step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NoteStep {
+    Rest,
+    Hold,
+    /// Start these keys (the first `n` of them).
+    Play {
+        keys: [u8; MAX_CHORD],
+        n: usize,
+    },
+}
+
+/// A parsed pattern. Fixed-size, so it can travel to the audio thread
+/// without allocating.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pattern {
+    pub steps: usize,
+    pub step: Division,
+    /// Per drum row, per step: 0 for nothing, else the hit's velocity.
+    drums: [[f32; MAX_STEPS]; DRUM_ROWS.len()],
+    notes: [NoteStep; MAX_STEPS],
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatternFile {
+    step: Option<Division>,
+    #[serde(default)]
+    kick: String,
+    #[serde(default)]
+    snare: String,
+    #[serde(default)]
+    clap: String,
+    #[serde(default)]
+    closed_hat: String,
+    #[serde(default)]
+    open_hat: String,
+    #[serde(default)]
+    notes: String,
+}
+
+impl Pattern {
+    /// Read a pattern file, saying what's wrong (and in which row) if it
+    /// can't be played.
+    pub fn from_toml(text: &str) -> Result<Pattern, String> {
+        let f: PatternFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        let drum_text = [&f.kick, &f.snare, &f.clap, &f.closed_hat, &f.open_hat];
+        let rows: Vec<Vec<char>> =
+            drum_text.iter().map(|t| t.chars().filter(|c| !c.is_whitespace()).collect()).collect();
+        let words: Vec<&str> = f.notes.split_whitespace().collect();
+
+        // Every row that isn't empty must agree on the length.
+        let mut lengths = rows.iter().map(Vec::len).chain([words.len()]).filter(|&n| n > 0);
+        let steps = lengths.next().ok_or("the pattern is empty: give at least one row")?;
+        if let Some(other) = lengths.find(|&n| n != steps) {
+            return Err(format!("rows have different lengths ({steps} and {other} steps); make them all the same"));
+        }
+        if steps > MAX_STEPS {
+            return Err(format!("{steps} steps is too long; the most is {MAX_STEPS}"));
+        }
+
+        let mut drums = [[0.0; MAX_STEPS]; DRUM_ROWS.len()];
+        for (r, row) in rows.iter().enumerate() {
+            for (i, &c) in row.iter().enumerate() {
+                drums[r][i] = match c {
+                    'x' => HIT,
+                    'X' => ACCENT,
+                    '.' => 0.0,
+                    _ => return Err(format!("{c:?} in {}: use x (hit), X (accent) or . (nothing)", DRUM_ROWS[r].0)),
+                };
+            }
+        }
+
+        let mut notes = [NoteStep::Rest; MAX_STEPS];
+        for (i, &w) in words.iter().enumerate() {
+            notes[i] = match w {
+                "." => NoteStep::Rest,
+                "-" if i == 0 || notes[i - 1] == NoteStep::Rest => {
+                    return Err(format!("notes step {}: a - with no note before it to hold", i + 1));
+                }
+                "-" => NoteStep::Hold,
+                chord => {
+                    let mut keys = [0; MAX_CHORD];
+                    let names: Vec<&str> = chord.split('+').collect();
+                    if names.len() > MAX_CHORD {
+                        return Err(format!("notes step {}: at most {MAX_CHORD} notes in a chord", i + 1));
+                    }
+                    for (k, name) in names.iter().enumerate() {
+                        keys[k] = key_from_name(name).ok_or_else(|| {
+                            format!("notes step {}: {name:?} isn't a note name like A1 or C#3", i + 1)
+                        })?;
+                    }
+                    NoteStep::Play { keys, n: names.len() }
+                }
+            };
+        }
+        Ok(Pattern { steps, step: f.step.unwrap_or(div(1, 16)), drums, notes })
+    }
+}
+
+/// Where a sequencer's events go: drum hits and synth notes separately, since
+/// a low bass note and a drum can share a key number.
+pub trait Player {
+    fn drum(&mut self, key: u8, velocity: f32);
+    fn note(&mut self, ev: NoteEvent);
+}
+
+/// Plays a [`Pattern`] in a loop. See the module docs.
+#[derive(Debug, Clone)]
+pub struct Sequencer {
+    pattern: Option<Pattern>,
+    running: bool,
+    /// Steps since starting, with the fraction into the current one.
+    position: f64,
+    per_sample: f64,
+    /// The step whose start was last played, to notice the next one.
+    last_step: Option<usize>,
+    /// The synth notes sounding now.
+    held: [u8; MAX_CHORD],
+    held_n: usize,
+    sample_rate: f32,
+    bpm: f32,
+}
+
+impl Sequencer {
+    pub fn new(sample_rate: f32, bpm: f32) -> Self {
+        Self {
+            pattern: None,
+            running: false,
+            position: 0.0,
+            per_sample: 0.0,
+            last_step: None,
+            held: [0; MAX_CHORD],
+            held_n: 0,
+            sample_rate,
+            bpm,
+        }
+    }
+
+    /// Play this pattern from now on. If it's running, it carries on from
+    /// the same step, so editing a pattern while it plays stays in time.
+    pub fn set_pattern(&mut self, pattern: Pattern) {
+        self.per_sample = 1.0 / (pattern.step.seconds(self.bpm) as f64 * self.sample_rate as f64);
+        self.pattern = Some(pattern);
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// The step playing now, counting from 0.
+    pub fn step(&self) -> Option<usize> {
+        let p = self.pattern.as_ref()?;
+        self.running.then(|| self.position as usize % p.steps)
+    }
+
+    /// Start from the top of the pattern.
+    pub fn start(&mut self) {
+        self.running = true;
+        self.position = 0.0;
+        self.last_step = None;
+    }
+
+    /// Stop, letting go of any notes still sounding.
+    pub fn stop(&mut self, out: &mut impl Player) {
+        self.running = false;
+        self.release(out);
+    }
+
+    fn release(&mut self, out: &mut impl Player) {
+        for &key in &self.held[..self.held_n] {
+            out.note(NoteEvent::Off { key });
+        }
+        self.held_n = 0;
+    }
+
+    /// Move one sample on, sending whatever starts or stops now.
+    pub fn tick(&mut self, out: &mut impl Player) {
+        let Some(p) = self.pattern else { return };
+        if !self.running {
+            return;
+        }
+        // Adding up 1/6000s never lands exactly on 2.0 (binary can't store
+        // 1/6000 exactly), so being within a billionth of a step counts as
+        // being there; otherwise a hit could slip a sample late.
+        let position = self.position + 1e-9;
+        let count = position as usize;
+        let (step, frac) = (count % p.steps, position.fract());
+        if self.last_step != Some(count) {
+            self.last_step = Some(count);
+            for (row, &(_, key)) in DRUM_ROWS.iter().enumerate() {
+                let velocity = p.drums[row][step];
+                if velocity > 0.0 {
+                    out.drum(key, velocity);
+                }
+            }
+            match p.notes[step] {
+                NoteStep::Play { keys, n } => {
+                    // Notes still sounding here (the same chord struck again
+                    // straight after a hold) come up after the new ones go
+                    // down, so nothing drops out between them.
+                    for &key in &keys[..n] {
+                        out.note(NoteEvent::On { key, velocity: HIT });
+                    }
+                    let old = (self.held, self.held_n);
+                    self.held = keys;
+                    self.held_n = n;
+                    for &key in &old.0[..old.1] {
+                        if !keys[..n].contains(&key) {
+                            out.note(NoteEvent::Off { key });
+                        }
+                    }
+                }
+                NoteStep::Rest => self.release(out),
+                NoteStep::Hold => {}
+            }
+        }
+        // Let go a little before the step ends, unless the next step holds.
+        let next_holds = p.notes[(step + 1) % p.steps] == NoteStep::Hold;
+        if self.held_n > 0 && !next_holds && frac >= NOTE_LENGTH {
+            self.release(out);
+        }
+        self.position += self.per_sample;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f32 = 48_000.0;
+    /// A sixteenth at 120 BPM.
+    const STEP: usize = 6_000;
+
+    /// Everything played, with the sample it happened on.
+    #[derive(Default)]
+    struct Log(Vec<(usize, String)>, usize);
+
+    impl Player for Log {
+        fn drum(&mut self, key: u8, velocity: f32) {
+            self.0.push((self.1, format!("drum {key} {velocity}")));
+        }
+        fn note(&mut self, ev: NoteEvent) {
+            let s = match ev {
+                NoteEvent::On { key, .. } => format!("on {key}"),
+                NoteEvent::Off { key } => format!("off {key}"),
+                NoteEvent::AllOff => "all off".into(),
+            };
+            self.0.push((self.1, s));
+        }
+    }
+
+    fn run(text: &str, samples: usize) -> Vec<(usize, String)> {
+        let mut seq = Sequencer::new(RATE, 120.0);
+        seq.set_pattern(Pattern::from_toml(text).unwrap());
+        seq.start();
+        let mut log = Log::default();
+        for i in 0..samples {
+            log.1 = i;
+            seq.tick(&mut log);
+        }
+        log.0
+    }
+
+    #[test]
+    fn drums_hit_on_their_steps_with_accents() {
+        let log = run(r#"kick = "X.x.""#, 4 * STEP);
+        assert_eq!(log, vec![(0, "drum 36 1".to_string()), (2 * STEP, "drum 36 0.75".to_string())]);
+    }
+
+    #[test]
+    fn it_loops_and_stays_on_time() {
+        let log = run(r#"clap = "x...""#, 4 * 4 * STEP + 10);
+        let hits: Vec<usize> = log.iter().map(|(i, _)| *i).collect();
+        assert_eq!(hits, vec![0, 4 * STEP, 8 * STEP, 12 * STEP, 16 * STEP]);
+    }
+
+    #[test]
+    fn notes_stop_early_unless_held() {
+        let log = run(r#"notes = "A2 - . C3""#, 4 * STEP);
+        let a2 = key_from_name("A2").unwrap();
+        let c3 = key_from_name("C3").unwrap();
+        let off_a2 = log.iter().find(|(_, s)| *s == format!("off {a2}")).unwrap().0;
+        assert!(
+            (STEP + STEP * 85 / 100..STEP + STEP * 86 / 100).contains(&off_a2),
+            "held through step 2, off at {off_a2}"
+        );
+        assert!(log.contains(&(3 * STEP, format!("on {c3}"))));
+    }
+
+    #[test]
+    fn chords_start_together() {
+        let log = run(r#"notes = "C3+E3+G3 .""#, STEP);
+        let ons = log.iter().filter(|(i, s)| *i == 0 && s.starts_with("on")).count();
+        assert_eq!(ons, 3);
+    }
+
+    #[test]
+    fn back_to_back_notes_are_separate() {
+        // A2 then C3: A2 stops before its step ends, leaving a small gap.
+        let log = run(r#"notes = "A2 C3""#, 2 * STEP);
+        let a2 = key_from_name("A2").unwrap();
+        let off = log.iter().find(|(_, s)| *s == format!("off {a2}")).unwrap().0;
+        assert!(off < STEP, "A2 lets go at {off}, before C3 starts at {STEP}");
+    }
+
+    #[test]
+    fn stopping_lets_go_of_held_notes() {
+        let mut seq = Sequencer::new(RATE, 120.0);
+        seq.set_pattern(Pattern::from_toml(r#"notes = "A2 - - -""#).unwrap());
+        seq.start();
+        let mut log = Log::default();
+        for _ in 0..100 {
+            seq.tick(&mut log);
+        }
+        seq.stop(&mut log);
+        assert!(log.0.last().unwrap().1.starts_with("off"));
+        assert_eq!(seq.step(), None);
+    }
+
+    #[test]
+    fn bad_patterns_say_what_is_wrong() {
+        let err = |t: &str| Pattern::from_toml(t).unwrap_err();
+        assert!(err(r#"kick = "x..."
+clap = "x.""#)
+        .contains("different lengths"));
+        assert!(err(r#"kick = "x.o.""#).contains("kick"));
+        assert!(err(r#"notes = "- A2""#).contains("no note before it"));
+        assert!(err(r#"notes = "A2 Q9""#).contains("\"Q9\""));
+        assert!(err("").contains("empty"));
+        assert!(err(r#"kik = "x""#).contains("kik"));
+    }
+
+    #[test]
+    fn the_example_patterns_load() {
+        for (name, text) in [
+            ("electro.toml", include_str!("../patterns/electro.toml")),
+            ("glitch.toml", include_str!("../patterns/glitch.toml")),
+        ] {
+            Pattern::from_toml(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}

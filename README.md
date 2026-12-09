@@ -68,6 +68,14 @@ cargo run --release --bin synth -- play patches/bass.toml --upper patches/lead.t
 
 **Drums and synth together.** `synth play patches/pad.toml --drums` puts the drum kit below C3 and the patch from C3 up: drums with your left hand, chords with your right. With `--fx patches/sidechain_fx.toml`, a **sidechain compressor** on the synth listens to the kick, so every kick ducks the chords and they swell back in between; **hold =** to hear it without. `cargo run --release --example sidechain_demo` renders four bars of it, before and after.
 
+**Patterns.** The step sequencer plays a pattern file on a patch and the drums by itself, in time, while you play along:
+
+```sh
+cargo run --release --bin synth -- play patches/bass.toml --pattern patterns/electro.toml --fx patches/sidechain_fx.toml
+```
+
+Press **P** to start and stop. A pattern has one row per drum and one row of notes, one entry per step (see `patterns/` and `src/sequencer.rs`); edit and save it while it plays and it carries on from the same step. Render one to a file with `synth render patches/bass.toml --pattern patterns/electro.toml --bars 4 -o out/electro.wav` (add `--fx` for the effects).
+
 ## Patches
 
 Patches are TOML files laid out like the Minimoog's front panel: oscillators, mixer, filter, the two envelopes, modulation, plus a drive section the Minimoog didn't have. Every field is optional. `src/patch.rs` documents them all, and the files in `patches/` are commented examples:

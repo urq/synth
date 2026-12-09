@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use crate::fx::{Chain, FxChange, Parts};
 use crate::live::record::Tap;
+use crate::sequencer::{Pattern, Player, Sequencer};
 use crate::zones::Zones;
 
 /// Frames per batch we ask the sound card for: ~5.3 ms at 48 kHz.
@@ -44,6 +45,12 @@ const DUCK_S: f32 = 0.005;
 const MAX_ZONES: usize = 4;
 
 /// What the main thread can tell the audio thread.
+///
+/// A `Pattern` makes this about a kilobyte, so the command queue takes about
+/// a megabyte. That's fine: the queue is allocated once, up front. Boxing
+/// the pattern instead would mean freeing the old one on the audio thread
+/// whenever a new one arrives, which is exactly what must never happen there.
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     Note(NoteEvent),
     /// Switch zone `zone` to this patch (already built, so no allocating on
@@ -54,6 +61,10 @@ pub enum Command {
     },
     /// Switch an effect on, off, or to a new setting.
     Fx(FxChange),
+    /// Give the sequencer a pattern (it keeps its place if it's running).
+    Pattern(Pattern),
+    /// Start (`true`, from the top) or stop the sequencer.
+    Transport(bool),
 }
 
 /// The audio thread's ends of every queue between it and the rest of the
@@ -77,6 +88,8 @@ pub struct Queues {
     pub comp_input: Arc<AtomicU32>,
     /// How many dB the kick is ducking the music by, the same way.
     pub sidechain_reduction: Arc<AtomicU32>,
+    /// The step the sequencer is on, or `u32::MAX` when it's stopped.
+    pub seq_step: Arc<AtomicU32>,
 }
 
 /// Anything that can play notes in real time.
@@ -88,6 +101,15 @@ pub trait AudioSource: Send + 'static {
     /// [`Parts`]). A source with no drums is all music.
     fn next_parts(&mut self) -> Parts {
         Parts::music(self.next_sample())
+    }
+
+    /// Hit a drum (from the sequencer). Sources without drums ignore it.
+    fn drum(&mut self, _key: u8, _velocity: f32) {}
+
+    /// Play a synth note (from the sequencer), whatever its key: unlike
+    /// [`AudioSource::handle`], never routed to drums by a split.
+    fn music(&mut self, ev: NoteEvent) {
+        self.handle(ev);
     }
 
     /// Switch zone `zone` to a new patch, handing back whichever patch is
@@ -130,6 +152,13 @@ impl AudioSource for DrumKit {
         let (drums, kick) = DrumKit::next_parts(self);
         Parts { music: 0.0, drums, kick }
     }
+
+    fn drum(&mut self, key: u8, velocity: f32) {
+        DrumKit::handle(self, NoteEvent::On { key, velocity });
+    }
+
+    /// A kit has no synth to play notes on.
+    fn music(&mut self, _ev: NoteEvent) {}
 }
 
 /// A source with the drum kit below a split key: drums with the left hand,
@@ -166,6 +195,33 @@ impl<A: AudioSource> AudioSource for WithDrums<A> {
     fn swap_patch(&mut self, zone: usize, patch: PreparedPatch) -> Option<PreparedPatch> {
         self.source.swap_patch(zone, patch)
     }
+
+    fn drum(&mut self, key: u8, velocity: f32) {
+        self.drums.handle(NoteEvent::On { key, velocity });
+    }
+
+    fn music(&mut self, ev: NoteEvent) {
+        self.source.handle(ev);
+    }
+}
+
+/// Where the sequencer's events go on the audio thread: to the source, and
+/// to the effects (so the pump can count from the first note).
+struct Out<'a, A> {
+    source: &'a mut A,
+    fx: &'a mut Chain,
+}
+
+impl<A: AudioSource> Player for Out<'_, A> {
+    fn drum(&mut self, key: u8, velocity: f32) {
+        self.source.drum(key, velocity);
+        self.fx.note(NoteEvent::On { key, velocity });
+    }
+
+    fn note(&mut self, ev: NoteEvent) {
+        self.source.music(ev);
+        self.fx.note(ev);
+    }
 }
 
 /// Splits and layers play live the same way: each zone is an engine.
@@ -198,6 +254,7 @@ struct Callback<A> {
     source: A,
     q: Queues,
     fx: Chain,
+    sequencer: Sequencer,
     /// Patches waiting for the next swap, one slot per zone, so saving two
     /// patch files at once doesn't lose either.
     pending: [Option<PreparedPatch>; MAX_ZONES],
@@ -211,7 +268,8 @@ impl<A: AudioSource> Callback<A> {
     fn new(source: A, q: Queues, sample_rate: f32, bpm: f32) -> Self {
         let duck_step = 1.0 / (DUCK_S * sample_rate);
         let pending = std::array::from_fn(|_| None);
-        Self { source, q, fx: Chain::new(sample_rate, bpm), pending, gain: 1.0, duck_step }
+        let (fx, sequencer) = (Chain::new(sample_rate, bpm), Sequencer::new(sample_rate, bpm));
+        Self { source, q, fx, sequencer, pending, gain: 1.0, duck_step }
     }
 
     /// Send a patch we're done with to the main thread to be dropped.
@@ -242,6 +300,11 @@ impl<A: AudioSource> Callback<A> {
                     None => self.retire(patch),
                 },
                 Command::Fx(change) => self.fx.apply(change),
+                Command::Pattern(p) => self.sequencer.set_pattern(p),
+                Command::Transport(true) => self.sequencer.start(),
+                Command::Transport(false) => {
+                    self.sequencer.stop(&mut Out { source: &mut self.source, fx: &mut self.fx });
+                }
             }
         }
         while let Ok(ev) = self.q.midi.pop() {
@@ -265,6 +328,7 @@ impl<A: AudioSource> Callback<A> {
             } else {
                 self.gain = (self.gain + self.duck_step).min(1.0);
             }
+            self.sequencer.tick(&mut Out { source: &mut self.source, fx: &mut self.fx });
             let s = self.fx.process_parts(self.source.next_parts().scaled(self.gain));
             // Our synth is mono; copy each sample to every speaker channel.
             frame.fill(s);
@@ -277,6 +341,7 @@ impl<A: AudioSource> Callback<A> {
         self.q.gain_reduction.store(self.fx.gain_reduction_db().to_bits(), Ordering::Relaxed);
         self.q.comp_input.store(self.fx.compressor_input_db().to_bits(), Ordering::Relaxed);
         self.q.sidechain_reduction.store(self.fx.sidechain_reduction_db().to_bits(), Ordering::Relaxed);
+        self.q.seq_step.store(self.sequencer.step().map_or(u32::MAX, |s| s as u32), Ordering::Relaxed);
     }
 }
 
@@ -351,6 +416,7 @@ mod tests {
             gain_reduction,
             comp_input,
             sidechain_reduction,
+            seq_step: Arc::new(AtomicU32::new(u32::MAX)),
         };
         let mut callback = Callback::new(engine, queues, 48_000.0, 120.0);
 

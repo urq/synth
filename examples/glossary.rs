@@ -25,12 +25,16 @@ use synth::event::{key_from_name, key_to_freq};
 use synth::fx::compressor::CompressorSettings;
 use synth::fx::gate::Pattern;
 use synth::fx::pump::PumpSettings;
+use synth::fx::settings::FxSettings;
 use synth::fx::tape::TapeMode;
 use synth::lfo::{lfo, LfoShape};
 use synth::noise::white_noise;
 use synth::osc::{osc, saw, sine, square, transpose, triangle, Waveform};
+use synth::patch::Patch;
 use synth::plot::{plot_spectrum, plot_waveform};
+use synth::render::render_pattern;
 use synth::render::write_wav;
+use synth::sequencer;
 use synth::signal::{note, Ctx, Signal, SignalExt};
 use synth::tempo::div;
 
@@ -45,12 +49,28 @@ const MAX_PEAK: f32 = 0.95;
 const TARGET_PEAK: f32 = 0.25;
 
 /// One sound: a label, the code that built it, the built signal, and how
-/// to play the term's notes on it.
+/// to play the term's notes on it. Rhythm words are patterns instead (see
+/// [`pattern_sound`]): already rendered, with the pattern file as their code.
 struct Sound {
     label: &'static str,
     code: String,
     voice: Box<dyn Signal>,
     play: Play,
+    rendered: Option<Vec<f32>>,
+}
+
+/// Rhythm sounds play this many bars at this tempo.
+const PATTERN_BARS: u32 = 2;
+const PATTERN_BPM: f32 = 120.0;
+
+/// A sound that's a pattern played by the step sequencer on a patch and the
+/// drums, rendered ahead of time. Its code on the page is the pattern file.
+fn pattern_sound(label: &'static str, patch: &str, pattern: &str) -> Sound {
+    let patch = Patch::from_toml(&std::fs::read_to_string(patch).expect("reading the patch")).unwrap().clamped();
+    let p = sequencer::Pattern::from_toml(pattern).unwrap_or_else(|e| panic!("{label}: {e}"));
+    let rendered = render_pattern(&patch, p, &FxSettings::default(), PATTERN_BPM, PATTERN_BARS, RATE);
+    let code = pattern.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    Sound { label, code, voice: Box::new(0.0f32), play: Play::Each(1.0), rendered: Some(rendered) }
 }
 
 /// How a sound plays the term's notes.
@@ -72,7 +92,7 @@ macro_rules! sound {
         sound!($label, $voice, Play::Each(1.0))
     };
     ($label:expr, $voice:expr, $play:expr) => {
-        Sound { label: $label, code: chain(stringify!($voice)), voice: Box::new($voice), play: $play }
+        Sound { label: $label, code: chain(stringify!($voice)), voice: Box::new($voice), play: $play, rendered: None }
     };
 }
 
@@ -1380,6 +1400,55 @@ fn groups() -> Vec<Group> {
                 ],
             },
             Term {
+                name: "four on the floor",
+                means: "A kick drum on every beat, steady as a heartbeat: the foundation of disco, house, techno and \
+                        French electro. Claps or snares on beats 2 and 4 and hi-hats between the beats complete the \
+                        classic groove. Written on a 16-step grid, the kick is on steps 1, 5, 9 and 13.",
+                listen: "The kick alone on every beat; then with claps on 2 and 4 and hats on the off-beats; then with \
+                         a bass line. Played by the step sequencer on patches/bass.toml; the code is the pattern file.",
+                notes: &[],
+                tail_s: 0.0,
+                view: View::Wave,
+                sounds: vec![
+                    pattern_sound("the kick on every beat", "patches/bass.toml", r#"kick = "X... x... X... x...""#),
+                    pattern_sound(
+                        "with claps and hats",
+                        "patches/bass.toml",
+                        r#"kick       = "X... x... X... x..."
+                           clap       = ".... X... .... X..."
+                           closed_hat = "..x. ..x. ..x. ..x.""#,
+                    ),
+                    pattern_sound("with a bass line", "patches/bass.toml", include_str!("../patterns/electro.toml")),
+                ],
+            },
+            Term {
+                name: "half-time",
+                means: "The same tempo, felt half as fast: the snare moves from beats 2 and 4 to beat 3 alone, and the \
+                        kick thins out, so the backbeat comes once a bar instead of twice. Heavy and laid back; \
+                        the feel of glitch hop, dubstep and trap, where the hi-hats often keep the full speed.",
+                listen: "Both at 120 BPM with hats in sixteenths. Normal time: snare on 2 and 4. Half-time: snare on 3, \
+                         kick only on 1 and before 3. The tempo hasn't changed; the feel has.",
+                notes: &[],
+                tail_s: 0.0,
+                view: View::Wave,
+                sounds: vec![
+                    pattern_sound(
+                        "normal time: snare on 2 and 4",
+                        "patches/bass.toml",
+                        r#"kick       = "X... .... X.x. ...."
+                           snare      = ".... X... .... X..."
+                           closed_hat = "x.x. x.x. x.x. x.x.""#,
+                    ),
+                    pattern_sound(
+                        "half-time: snare on 3",
+                        "patches/bass.toml",
+                        r#"kick       = "X... .... ..x. x..."
+                           snare      = ".... .... X... ...."
+                           closed_hat = "x.x. x.x. x.x. x.x.""#,
+                    ),
+                ],
+            },
+            Term {
                 name: "retrigger / key sync",
                 means: "Whether an LFO restarts its cycle at every new note. Free-running, it carries on through \
                         the notes, so each note catches it somewhere different. Retriggered, every note starts its \
@@ -1526,6 +1595,9 @@ fn chain(src: &str) -> String {
 
 /// Play a term's notes through a sound, one after another.
 fn render(term: &Term, sound: &mut Sound) -> Vec<f32> {
+    if let Some(samples) = &sound.rendered {
+        return samples.clone();
+    }
     let mut ctx = Ctx::new(RATE);
     let mut out = Vec::new();
     for (i, &(name, length_s)) in term.notes.iter().enumerate() {
@@ -1655,7 +1727,11 @@ fn main() -> anyhow::Result<()> {
                 escape(term.name),
                 escape(term.means),
                 escape(term.listen),
-                describe(term.notes)
+                if term.notes.is_empty() {
+                    format!("{PATTERN_BARS} bars at {PATTERN_BPM} BPM")
+                } else {
+                    describe(term.notes)
+                }
             )?;
             let mut sounds = std::mem::take(&mut term.sounds);
             for sound in &mut sounds {
@@ -1674,7 +1750,7 @@ fn main() -> anyhow::Result<()> {
                      <pre><code>{}</code></pre><a href=\"glossary/{base}.png\"><img loading=lazy \
                      src=\"glossary/{base}.png\" alt=\"{} of {}\"></a></div>",
                     escape(sound.label),
-                    highlight(&sound.code),
+                    if sound.rendered.is_some() { escape(&sound.code) } else { highlight(&sound.code) },
                     match term.view {
                         View::Spectrum => "spectrum",
                         View::Wave => "waveform",

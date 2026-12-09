@@ -1,0 +1,15 @@
+# French electro: four on the floor (a kick on every beat), claps on 2 and
+# 4, hi-hats between the beats, and a bouncing bass line. With the drive,
+# compressor and pump of electro_fx, or a real sidechain:
+#   cargo run --release --bin synth -- play patches/bass.toml --pattern patterns/electro.toml --fx patches/sidechain_fx.toml --bpm 120
+# Then press P to start. Edit any row while it plays; it reloads on save.
+#
+# Drum rows: x a hit, X an accented hit, . nothing (spaces just group beats).
+# notes: a note name plays it, - holds it, . rests, C3+E3+G3 is a chord.
+
+step = "1/16"
+kick       = "X... x... X... x..."
+clap       = ".... X... .... X..."
+closed_hat = ".... ..X. .... ..X."
+open_hat   = "..X. .... ..X. ...."
+notes      = "A1 . A1 A2   . A1 . A1   C2 . C2 C3   . G1 G2 ."

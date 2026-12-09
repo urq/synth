@@ -25,6 +25,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
+use anyhow::Context;
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 
 use crate::engine::PreparedPatch;
@@ -44,6 +45,7 @@ use crate::live::voice::{Controls, LfoTarget, CUTOFF_RANGE, ENVELOPES, LFO_SHAPE
 use crate::patch::Patch;
 use crate::plot::spectrum_db;
 use crate::quiz::score::compare;
+use crate::sequencer;
 use crate::tempo::{div, Division};
 
 const WIDTH: usize = 640;
@@ -94,7 +96,16 @@ pub enum Panel {
     /// With an `fx` file (see [`crate::fx::settings`]), the step grid's gate
     /// pattern is loaded from it, saved to it on every edit, and reloaded
     /// when the file is saved elsewhere.
-    Patches { files: Vec<PathBuf>, title: String, target: Option<Box<Patch>>, fx: Option<PathBuf> },
+    ///
+    /// With a `pattern` file (see [`crate::sequencer`]), P starts and stops
+    /// the sequencer playing it, and saving the file reloads it.
+    Patches {
+        files: Vec<PathBuf>,
+        title: String,
+        target: Option<Box<Patch>>,
+        fx: Option<PathBuf>,
+        pattern: Option<PathBuf>,
+    },
 }
 
 /// Open the window and play `make`'s source from the computer keyboard, and
@@ -123,6 +134,7 @@ pub fn run<A: AudioSource>(
     let gain_reduction = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let comp_input = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let sidechain_reduction = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seq_step = Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
     let queues = Queues {
         commands: from_main,
         midi: to_audio_midi,
@@ -132,6 +144,7 @@ pub fn run<A: AudioSource>(
         gain_reduction: gain_reduction.clone(),
         comp_input: comp_input.clone(),
         sidechain_reduction: sidechain_reduction.clone(),
+        seq_step: seq_step.clone(),
     };
     let (_stream, sample_rate) = start_audio(make, queues, bpm)?;
     let mut stutter: Option<Division> = None;
@@ -158,6 +171,22 @@ pub fn run<A: AudioSource>(
     // The compressor too; holding - bypasses it.
     let mut comp_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Compressor(fx_settings.compressor)));
+    // The sequencer: its pattern file (sent now, and again on every save),
+    // started and stopped with P.
+    let pattern_file = match &panel {
+        Panel::Patches { pattern, .. } => pattern.clone(),
+        Panel::Playground(_) => None,
+    };
+    let mut pattern_steps = 0;
+    if let Some(path) = &pattern_file {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let p = sequencer::Pattern::from_toml(&text).map_err(|e| anyhow::anyhow!("in {}: {e}", path.display()))?;
+        pattern_steps = p.steps;
+        let _ = to_audio.push(Command::Pattern(p));
+    }
+    let pattern_changes = pattern_file.as_deref().map(reload::watch).transpose()?;
+    let mut sequencing = false;
+    let mut p_was_down = false;
     // The kick's sidechain too; holding = bypasses it.
     let mut sidechain_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Sidechain(fx_settings.sidechain)));
@@ -230,6 +259,12 @@ pub fn run<A: AudioSource>(
             }
             if fx_settings.compressor.is_on() {
                 println!("The compressor is on (from the effects file); the title shows how many dB it's taking off. Hold - to hear without it.");
+            }
+            if let Some(path) = &pattern_file {
+                println!(
+                    "P: start or stop the pattern ({}). Edit and save it to change it as it plays.",
+                    path.display()
+                );
             }
             if fx_settings.sidechain.is_on() {
                 println!("The kick's sidechain is on (from the effects file): kicks duck the music. Hold = to hear without it.");
@@ -399,6 +434,32 @@ pub fn run<A: AudioSource>(
                 let _ = to_audio.push(Command::Fx(FxChange::Compressor(comp)));
             }
 
+            // The pattern file was saved: send the new one. The sequencer
+            // carries on from the same step.
+            if let Some(changes) = &pattern_changes
+                && changes.try_recv().is_ok()
+                && let Some(path) = &pattern_file
+            {
+                match std::fs::read_to_string(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| sequencer::Pattern::from_toml(&t))
+                {
+                    Ok(p) => {
+                        pattern_steps = p.steps;
+                        let _ = to_audio.push(Command::Pattern(p));
+                        println!("reloaded {}", path.display());
+                    }
+                    Err(e) => eprintln!("{} not reloaded, still playing the last good version:\n{e}", path.display()),
+                }
+            }
+            // P starts and stops it, on the press.
+            let p_down = down.contains(&Key::P);
+            if p_down && !p_was_down && pattern_file.is_some() {
+                sequencing = !sequencing;
+                let _ = to_audio.push(Command::Transport(sequencing));
+            }
+            p_was_down = p_down;
+
             // Holding = bypasses the kick's sidechain.
             let bypass = down.contains(&Key::Equal);
             if bypass != sidechain_bypassed {
@@ -510,6 +571,11 @@ pub fn run<A: AudioSource>(
                 format!("COMP in {input:.0} dB (threshold {threshold:.0}), −{reduction:.0} dB · {stuttering}")
             }
             _ => stuttering,
+        };
+        let stuttering = match (pattern_file.is_some(), seq_step.load(Ordering::Relaxed)) {
+            (false, _) => stuttering,
+            (true, u32::MAX) => format!("■ PATTERN (P) · {stuttering}"),
+            (true, step) => format!("▶ STEP {}/{pattern_steps} · {stuttering}", step + 1),
         };
         let stuttering = match (fx_settings.sidechain.is_on(), sidechain_bypassed) {
             (true, true) => format!("SIDECHAIN BYPASSED (=) · {stuttering}"),

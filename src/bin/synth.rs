@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use synth::drums::DrumKit;
 use synth::engine::{Engine, PreparedPatch, MAX_VOICES};
 use synth::event::{key_from_name, NoteEvent};
+use synth::fx::settings::FxSettings;
 use synth::live::{
     self,
     audio::WithDrums,
@@ -20,7 +21,8 @@ use synth::midi::load_midi;
 use synth::patch::{Patch, VoiceMode};
 use synth::plot::{plot_spectrum, plot_waveform};
 use synth::quiz::score;
-use synth::render::{render_events, write_wav, TimedEvent};
+use synth::render::{render_events, render_pattern, write_wav, TimedEvent};
+use synth::sequencer::Pattern;
 use synth::zones::Zones;
 
 const RENDER_RATE: u32 = 48_000;
@@ -70,6 +72,10 @@ enum Command {
         /// kick can drive the sidechain.
         #[arg(long, requires = "patch", conflicts_with = "upper")]
         drums: bool,
+        /// A pattern file (TOML) for the step sequencer to play on the patch
+        /// and the drums (it adds --drums); P starts and stops it.
+        #[arg(long, requires = "patch", conflicts_with = "upper")]
+        pattern: Option<PathBuf>,
     },
     /// Play the drum kit: every key is a drum, in any octave (C kick, D
     /// snare, D# clap, F# closed hat, A# open hat; on the computer keys
@@ -84,6 +90,9 @@ enum Command {
         /// An effects file (TOML): drive, compressor, pump, gate.
         #[arg(long)]
         fx: Option<PathBuf>,
+        /// A pattern file (TOML) to play on the drums; P starts and stops it.
+        #[arg(long)]
+        pattern: Option<PathBuf>,
     },
     /// Ear training: edit a patch file until it sounds like a hidden target.
     /// Each save is scored out of 100 with hints; Enter in the window
@@ -107,13 +116,23 @@ enum Command {
         #[arg(long)]
         midi_in: Option<String>,
     },
-    /// Render a note, a chord, or a MIDI file through a patch to a WAV file.
+    /// Render a note, a chord, a MIDI file, or a pattern (with the drums)
+    /// through a patch to a WAV file.
     Render {
         /// A patch file (TOML), e.g. patches/bass.toml.
         patch: PathBuf,
         /// The note(s) to play, e.g. "C3", or "C3 E3 G3" for a chord.
-        #[arg(long, required_unless_present = "midi", conflicts_with = "midi")]
+        #[arg(long, required_unless_present_any = ["midi", "pattern"], conflicts_with_all = ["midi", "pattern"])]
         notes: Option<String>,
+        /// Play a pattern file (TOML) on the patch and the drums instead.
+        #[arg(long, conflicts_with = "midi")]
+        pattern: Option<PathBuf>,
+        /// With --pattern: how many bars of 4/4 to play.
+        #[arg(long, default_value_t = 4)]
+        bars: u32,
+        /// With --pattern: an effects file (drive, compressor, sidechain, pump).
+        #[arg(long)]
+        fx: Option<PathBuf>,
         /// Play a Standard MIDI File (.mid) instead of --notes.
         #[arg(long)]
         midi: Option<PathBuf>,
@@ -145,7 +164,9 @@ fn main() -> anyhow::Result<()> {
                 bpm,
             )
         }
-        Command::Play { patch: Some(path), upper: None, midi_in, bpm, fx, drums: true, .. } => {
+        Command::Play { patch: Some(path), upper: None, midi_in, bpm, fx, drums, pattern, .. }
+            if drums || pattern.is_some() =>
+        {
             let patch = load_patch(&path)?;
             println!("Playing {} ({}) from C3 up, and the drums below C3:", path.display(), mode(&patch));
             println!(
@@ -158,7 +179,7 @@ fn main() -> anyhow::Result<()> {
                     engine.set_tempo(bpm);
                     WithDrums { source: engine, drums: DrumKit::new(rate), split: DRUM_SPLIT }
                 },
-                Panel::Patches { files: vec![path], title, target: None, fx },
+                Panel::Patches { files: vec![path], title, target: None, fx, pattern },
                 midi_in.as_deref(),
                 bpm,
             )
@@ -175,7 +196,7 @@ fn main() -> anyhow::Result<()> {
                     engine.set_tempo(bpm);
                     engine
                 },
-                Panel::Patches { files: vec![path], title, target: None, fx },
+                Panel::Patches { files: vec![path], title, target: None, fx, pattern: None },
                 midi_in.as_deref(),
                 bpm,
             )
@@ -207,23 +228,39 @@ fn main() -> anyhow::Result<()> {
                     zones.set_tempo(bpm);
                     zones
                 },
-                Panel::Patches { files: vec![lower_path, upper_path], title, target: None, fx },
+                Panel::Patches { files: vec![lower_path, upper_path], title, target: None, fx, pattern: None },
                 midi_in.as_deref(),
                 bpm,
             )
         }
-        Command::Drums { midi_in, bpm, fx } => {
+        Command::Drums { midi_in, bpm, fx, pattern } => {
             println!("Drums: C kick, D snare, D# clap, F# closed hat, A# open hat, in every octave.");
             println!("On the computer keys: A kick, S snare, E clap, T closed hat, U open hat.");
             live::run(
                 DrumKit::new,
-                Panel::Patches { files: Vec::new(), title: format!("drum kit · {bpm} BPM"), target: None, fx },
+                Panel::Patches {
+                    files: Vec::new(), title: format!("drum kit · {bpm} BPM"), target: None, fx, pattern
+                },
                 midi_in.as_deref(),
                 bpm,
             )
         }
         Command::Match { number, file, reset, reveal, midi_in } => play_match(number, &file, reset, reveal, midi_in),
-        Command::Render { patch, notes, midi, dur, out, plot, bpm } => {
+        Command::Render { patch, pattern: Some(pattern_path), bars, fx, out, plot, bpm, .. } => {
+            let patch = load_patch(&patch)?;
+            let text = std::fs::read_to_string(&pattern_path)
+                .with_context(|| format!("reading {}", pattern_path.display()))?;
+            let pattern =
+                Pattern::from_toml(&text).map_err(|e| anyhow::anyhow!("in {}: {e}", pattern_path.display()))?;
+            let fx = match &fx {
+                Some(path) => FxSettings::from_toml(&std::fs::read_to_string(path)?)
+                    .map_err(|e| anyhow::anyhow!("in {}: {e}", path.display()))?,
+                None => FxSettings::default(),
+            };
+            let samples = render_pattern(&patch, pattern, &fx, bpm, bars, RENDER_RATE as f32);
+            save_render(&samples, &format!("{}, {bars} bars", pattern_path.display()), &out, plot)
+        }
+        Command::Render { patch, notes, midi, dur, out, plot, bpm, .. } => {
             let patch = load_patch(&patch)?;
             let (events, what) = match (notes, midi) {
                 (Some(notes), _) => (chord_events(&notes, dur)?, notes),
@@ -237,7 +274,7 @@ fn main() -> anyhow::Result<()> {
                     );
                     (events, what)
                 }
-                (None, None) => unreachable!("clap requires --notes or --midi"),
+                (None, None) => unreachable!("clap requires --notes, --midi or --pattern"),
             };
             render(&patch, &events, &what, &out, plot, bpm)
         }
@@ -275,7 +312,13 @@ fn play_match(number: usize, file: &Path, reset: bool, reveal: bool, midi_in: Op
     let title = format!("match target {number} · {}", file_name(file));
     live::run(
         move |rate| Engine::new(PreparedPatch::new(&patch), rate),
-        Panel::Patches { files: vec![file.to_owned()], title, target: Some(Box::new(target.sketch.patch())), fx: None },
+        Panel::Patches {
+            files: vec![file.to_owned()],
+            title,
+            target: Some(Box::new(target.sketch.patch())),
+            fx: None,
+            pattern: None,
+        },
         midi_in.as_deref(),
         120.0,
     )
@@ -321,15 +364,19 @@ fn render(patch: &Patch, events: &[TimedEvent], what: &str, out: &Path, plot: bo
     let mut engine = Engine::new(PreparedPatch::new(patch), RENDER_RATE as f32);
     engine.set_tempo(bpm);
     let samples = render_events(&mut engine, events, TAIL_CAP_S);
+    save_render(&samples, what, out, plot)
+}
 
-    write_wav(out, &samples, RENDER_RATE)?;
+/// Write a render to a WAV file, and its waveform and spectrum if asked.
+fn save_render(samples: &[f32], what: &str, out: &Path, plot: bool) -> anyhow::Result<()> {
+    write_wav(out, samples, RENDER_RATE)?;
     println!("wrote {} ({what}, {:.2} s)", out.display(), samples.len() as f32 / RENDER_RATE as f32);
     if plot {
         let stem = out.with_extension("");
         let wave = PathBuf::from(format!("{}_wave.png", stem.display()));
         let spectrum = PathBuf::from(format!("{}_spectrum.png", stem.display()));
-        plot_waveform(&wave, &samples, RENDER_RATE as f32, 0.0, 0.05)?;
-        plot_spectrum(&spectrum, &samples, RENDER_RATE as f32)?;
+        plot_waveform(&wave, samples, RENDER_RATE as f32, 0.0, 0.05)?;
+        plot_spectrum(&spectrum, samples, RENDER_RATE as f32)?;
         println!("wrote {} and {}", wave.display(), spectrum.display());
     }
     Ok(())

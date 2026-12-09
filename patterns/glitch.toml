@@ -1,0 +1,14 @@
+# Half-time glitch hop: the snare on beat 3 makes it feel half as fast as
+# the tempo, under a wobbling bass. Made for the glitch bass:
+#   cargo run --release --bin synth -- play patches/glitch_bass.toml --pattern patterns/glitch.toml --bpm 110
+# Press P to start; hold the number keys to glitch it as it plays.
+#
+# Drum rows: x a hit, X an accented hit, . nothing (spaces just group beats).
+# notes: a note name plays it, - holds it, . rests, C3+E3+G3 is a chord.
+
+step = "1/16"
+kick       = "X... .... ..x. x..."
+snare      = ".... .... X... ...."
+closed_hat = "x.x. x.x. x.x. x.xx"
+open_hat   = ".... ...x .... ...."
+notes      = "A1 - - .   . . A1 .   C2 - . A1   E2 - G1 ."

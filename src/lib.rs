@@ -20,6 +20,7 @@ pub mod patch;
 pub mod plot;
 pub mod quiz;
 pub mod render;
+pub mod sequencer;
 pub mod signal;
 pub mod tempo;
 pub mod zones;
