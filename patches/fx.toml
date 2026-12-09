@@ -1,6 +1,7 @@
 # Effect settings for `synth play --fx`. The play window's step grid saves
 # here; edits to this file are picked up while it plays.
 #   drive shape: off, soft, hard or fold, distorting the whole mix
+#   reverb mix: 0 is off; size 0-1 (how long it rings); damping 0-1 (how fast the highs fade)
 #   compressor ratio: 1 is off, 4 firm, 20 and up a limiter
 #   sidechain: a compressor on the music that listens to the kick (play with --drums)
 #   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover
@@ -9,6 +10,12 @@
 [drive]
 shape = "off"
 amount = 4
+
+[reverb]
+mix = 0
+size = 0.6
+damping = 0.4
+predelay_ms = 10
 
 [compressor]
 threshold_db = -18

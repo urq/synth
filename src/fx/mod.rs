@@ -11,6 +11,7 @@ pub mod drive;
 pub mod eq;
 pub mod gate;
 pub mod pump;
+pub mod reverb;
 pub mod settings;
 pub mod stutter;
 pub mod tape;
@@ -21,6 +22,7 @@ use crate::fx::drive::DriveSettings;
 use crate::fx::eq::{Eq, EqBands};
 use crate::fx::gate::{Gate, Pattern};
 use crate::fx::pump::{Pump, PumpSettings};
+use crate::fx::reverb::{Reverb, ReverbSettings};
 use crate::fx::stutter::Stutter;
 use crate::fx::tape::{Tape, TapeMode};
 use crate::tempo::Division;
@@ -55,6 +57,8 @@ pub enum FxChange {
     Drive(DriveSettings),
     /// EQ the mix with these bell bands (none for flat).
     Eq(EqBands),
+    /// Put the mix in a room (`ReverbSettings::OFF` for none).
+    Reverb(ReverbSettings),
     /// Compress the mix with these settings (`CompressorSettings::OFF` for none).
     Compressor(CompressorSettings),
     /// Duck the music by the kick drum with these settings: the sidechain.
@@ -69,9 +73,11 @@ pub enum FxChange {
     Tape(Option<TapeMode>),
 }
 
-/// Every effect, in order: the kick's sidechain, then bus drive, EQ,
+/// Every effect, in order: the kick's sidechain, then bus drive, EQ, reverb,
 /// compressor, pump, gate, stutter, tape. EQ before the compressor is the
-/// usual order: shape the sound, then control its level. The sidechain works on the music alone, before
+/// usual order: shape the sound, then control its level. The reverb comes
+/// before the compressor and pump, so its tail breathes with them, the
+/// pumping reverb of French house. The sidechain works on the music alone, before
 /// the drums join it (the kick mustn't duck itself). The drive comes next so
 /// it works on the whole mix as played, then the compressor and the pump, as
 /// they'd sit on a mix bus. The gate chops
@@ -87,6 +93,7 @@ pub struct Chain {
     sidechain: Compressor,
     drive: DriveSettings,
     eq: Eq,
+    reverb: Reverb,
     compressor: Compressor,
     pump: Pump,
     /// Which keys are down, to notice the first note after a silence.
@@ -111,6 +118,7 @@ impl Chain {
             sidechain: Compressor::new(sample_rate),
             drive: DriveSettings::OFF,
             eq: Eq::new(sample_rate),
+            reverb: Reverb::new(sample_rate),
             compressor: Compressor::new(sample_rate),
             pump: Pump::new(sample_rate),
             held: [false; 128],
@@ -125,6 +133,7 @@ impl Chain {
         match change {
             FxChange::Drive(d) => self.drive = d,
             FxChange::Eq(bands) => self.eq.set(bands.as_slice()),
+            FxChange::Reverb(r) => self.reverb.set(r),
             FxChange::Compressor(c) => self.compressor.set(c),
             FxChange::Sidechain(c) => self.sidechain.set(c),
             FxChange::Pump(p) => self.pump.set(p, self.bpm),
@@ -156,7 +165,8 @@ impl Chain {
     /// Music and drums through every effect, the kick keying the sidechain.
     pub fn process_parts(&mut self, p: Parts) -> f32 {
         let x = self.sidechain.process_keyed(p.music, p.kick) + p.drums;
-        let x = self.pump.process(self.compressor.process(self.eq.process(self.drive.process(x))));
+        let x = self.reverb.process(self.eq.process(self.drive.process(x)));
+        let x = self.pump.process(self.compressor.process(x));
         self.tape.process(self.stutter.process(self.gate.process(x)))
     }
 
@@ -178,7 +188,7 @@ impl Chain {
     /// Whether every effect that holds sound over time is off (the drive
     /// holds none: silence in is silence out).
     pub fn is_off(&self) -> bool {
-        self.gate.is_off() && self.stutter.is_off() && self.tape.is_off()
+        self.reverb.is_off() && self.gate.is_off() && self.stutter.is_off() && self.tape.is_off()
     }
 }
 

@@ -19,13 +19,14 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use synth::drums::{clap_bursts, kick};
+use synth::drums::{clap, clap_bursts, kick};
 use synth::env::adsr;
 use synth::event::{key_from_name, key_to_freq};
 use synth::filter::FilterMode;
 use synth::fx::compressor::CompressorSettings;
 use synth::fx::gate::Pattern;
 use synth::fx::pump::PumpSettings;
+use synth::fx::reverb::ReverbSettings;
 use synth::fx::settings::FxSettings;
 use synth::fx::tape::TapeMode;
 use synth::lfo::{lfo, LfoShape};
@@ -552,6 +553,26 @@ fn groups() -> Vec<Group> {
                 sounds: vec![
                     sound!("short release: 50 ms", saw(note()).ladder(2000.0, 0.0).mul(adsr(0.005, 0.0, 1.0, 0.05))),
                     sound!("long release: 1.5 s", saw(note()).ladder(2000.0, 0.0).mul(adsr(0.005, 0.0, 1.0, 1.5))),
+                ],
+            },
+            Term {
+                name: "reverb (room vs hall)",
+                means: "The wash of echoes off a space's walls, too dense to hear one by one, fading away: how we hear \
+                        a room's size. Small rooms answer quickly and briefly; halls late and for seconds. Damping is \
+                        how fast the highs fade (soft, curtained spaces sound darker); pre-delay is a gap before the \
+                        reverb begins, which keeps the hit itself clear. Almost everything in a mix gets some.",
+                listen: "Three claps: dry, as if in no space at all; in a small room; in a big hall; the same hall heavily \
+                         damped, darker and softer; and the hall with 80 ms of pre-delay, where the clap stands clear \
+                         before its echo blooms.",
+                notes: &[("C3", 1.0), ("C3", 1.0), ("C3", 1.0)],
+                tail_s: 2.5,
+                view: View::Wave,
+                sounds: vec![
+                    sound!("dry", clap()),
+                    sound!("small room", clap().reverb(ReverbSettings { mix: 0.35, size: 0.2, damping: 0.5, predelay_ms: 0.0 })),
+                    sound!("big hall", clap().reverb(ReverbSettings { mix: 0.45, size: 0.9, damping: 0.3, predelay_ms: 25.0 })),
+                    sound!("big hall, damped: darker", clap().reverb(ReverbSettings { mix: 0.45, size: 0.9, damping: 1.0, predelay_ms: 25.0 })),
+                    sound!("big hall, 80 ms pre-delay", clap().reverb(ReverbSettings { mix: 0.45, size: 0.9, damping: 0.3, predelay_ms: 80.0 })),
                 ],
             },
             Term {

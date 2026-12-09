@@ -1,10 +1,11 @@
 # French electro effects: the whole mix distorted together, squeezed by a
 # compressor, then pumping on every beat. Pair it with a patch and play chords:
 #   cargo run --release --bin synth -- play patches/lead.toml --fx patches/electro_fx.toml
-# Hold 9 to hear it without the drive, [ without the EQ, - without the
-# compressor, 0 without the pump.
+# Hold 9 to hear it without the drive, [ without the EQ, ] without the
+# reverb, - without the compressor, 0 without the pump.
 #   drive shape: off, soft, hard or fold, distorting the whole mix
 #   eq: up to four bell bands, each freq_hz, gain_db (+ boost, - cut) and q (higher is narrower)
+#   reverb mix: 0 is off; size 0-1 (how long it rings); damping 0-1 (how fast the highs fade)
 #   compressor ratio: 1 is off, 4 firm, 20 and up a limiter
 #   sidechain: a compressor on the music that listens to the kick (play with --drums)
 #   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover
@@ -18,6 +19,12 @@ amount = 4
 freq_hz = 350
 gain_db = -3
 q = 1
+
+[reverb]
+mix = 0.18           # a little room, pumping with the rest of the mix
+size = 0.7
+damping = 0.5
+predelay_ms = 20
 
 [compressor]
 threshold_db = -18

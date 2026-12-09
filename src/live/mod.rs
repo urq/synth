@@ -172,6 +172,9 @@ pub fn run<A: AudioSource>(
     // The EQ too; holding [ bypasses it.
     let mut eq_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Eq(fx_settings.eq_bands())));
+    // The reverb too; holding ] bypasses it.
+    let mut reverb_bypassed = false;
+    let _ = to_audio.push(Command::Fx(FxChange::Reverb(fx_settings.reverb)));
     // The compressor too; holding - bypasses it.
     let mut comp_bypassed = false;
     let _ = to_audio.push(Command::Fx(FxChange::Compressor(fx_settings.compressor)));
@@ -268,6 +271,9 @@ pub fn run<A: AudioSource>(
                     "The EQ is on ({} band(s), from the effects file). Hold [ to hear without it.",
                     fx_settings.eq.len()
                 );
+            }
+            if fx_settings.reverb.is_on() {
+                println!("The reverb is on (from the effects file). Hold ] to hear without it.");
             }
             if fx_settings.compressor.is_on() {
                 println!("The compressor is on (from the effects file); the title shows how many dB it's taking off. Hold - to hear without it.");
@@ -386,6 +392,8 @@ pub fn run<A: AudioSource>(
                         }
                         let eq = if eq_bypassed { EqBands::default() } else { s.eq_bands() };
                         let _ = to_audio.push(Command::Fx(FxChange::Eq(eq)));
+                        let reverb = if reverb_bypassed { s.reverb.off() } else { s.reverb };
+                        let _ = to_audio.push(Command::Fx(FxChange::Reverb(reverb)));
                         let comp = if comp_bypassed { s.compressor.off() } else { s.compressor };
                         let _ = to_audio.push(Command::Fx(FxChange::Compressor(comp)));
                         let sc = if sidechain_bypassed { s.sidechain.off() } else { s.sidechain };
@@ -469,6 +477,14 @@ pub fn run<A: AudioSource>(
                 eq_bypassed = bypass;
                 let eq = if bypass { EqBands::default() } else { fx_settings.eq_bands() };
                 let _ = to_audio.push(Command::Fx(FxChange::Eq(eq)));
+            }
+
+            // Holding ] bypasses the reverb.
+            let bypass = down.contains(&Key::RightBracket);
+            if bypass != reverb_bypassed {
+                reverb_bypassed = bypass;
+                let reverb = if bypass { fx_settings.reverb.off() } else { fx_settings.reverb };
+                let _ = to_audio.push(Command::Fx(FxChange::Reverb(reverb)));
             }
 
             // Holding - bypasses the compressor.
@@ -612,6 +628,11 @@ pub fn run<A: AudioSource>(
         let stuttering = match (!fx_settings.eq.is_empty(), eq_bypassed) {
             (true, true) => format!("EQ BYPASSED ([) · {stuttering}"),
             (true, false) => format!("EQ · {stuttering}"),
+            _ => stuttering,
+        };
+        let stuttering = match (fx_settings.reverb.is_on(), reverb_bypassed) {
+            (true, true) => format!("REVERB BYPASSED (]) · {stuttering}"),
+            (true, false) => format!("REVERB · {stuttering}"),
             _ => stuttering,
         };
         let stuttering = match (fx_settings.compressor.is_on(), comp_bypassed) {

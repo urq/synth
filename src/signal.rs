@@ -249,6 +249,11 @@ pub trait SignalExt: Signal + Sized {
         crate::fx::compressor::Sidechained { input: self, key, compressor: None, settings }
     }
 
+    /// Put it in a room. See [`crate::fx::reverb`].
+    fn reverb(self, settings: crate::fx::reverb::ReverbSettings) -> crate::fx::reverb::Reverbed<Self> {
+        crate::fx::reverb::Reverbed { input: self, reverb: None, settings }
+    }
+
     /// A sidechain pump running from the first sample. For demos and
     /// renders; live play takes its pump from the effects file.
     fn pump(self, settings: crate::fx::pump::PumpSettings) -> crate::fx::pump::Pumped<Self> {

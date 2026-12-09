@@ -133,6 +133,7 @@ pub fn render_pattern(patch: &Patch, pattern: Pattern, fx: &FxSettings, bpm: f32
     for change in [
         FxChange::Drive(fx.drive),
         FxChange::Eq(fx.eq_bands()),
+        FxChange::Reverb(fx.reverb),
         FxChange::Compressor(fx.compressor),
         FxChange::Sidechain(fx.sidechain),
         FxChange::Pump(fx.pump),

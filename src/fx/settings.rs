@@ -16,6 +16,12 @@
 //! gain_db = -4
 //! q = 1.5
 //!
+//! [reverb]
+//! mix = 0.2                        # 0 is off; see crate::fx::reverb
+//! size = 0.6
+//! damping = 0.4
+//! predelay_ms = 10
+//!
 //! [compressor]
 //! threshold_db = -18               # ratio 1 is off; see crate::fx::compressor
 //! ratio = 4
@@ -46,6 +52,7 @@ use crate::fx::drive::DriveSettings;
 use crate::fx::eq::{BellBand, EqBands, MAX_BANDS};
 use crate::fx::gate::Pattern;
 use crate::fx::pump::PumpSettings;
+use crate::fx::reverb::ReverbSettings;
 use crate::tempo::{div, Division};
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -54,6 +61,7 @@ pub struct FxSettings {
     pub drive: DriveSettings,
     /// Bell bands on the mix bus, up to four.
     pub eq: Vec<BellBand>,
+    pub reverb: ReverbSettings,
     pub compressor: CompressorSettings,
     pub sidechain: CompressorSettings,
     pub pump: PumpSettings,
@@ -98,17 +106,23 @@ impl FxSettings {
              # here; edits to this file are picked up while it plays.\n\
              #   drive shape: off, soft, hard or fold, distorting the whole mix\n\
              #   eq: up to four bell bands, each freq_hz, gain_db (+ boost, - cut) and q (higher is narrower)\n\
+             #   reverb mix: 0 is off; size 0-1 (how long it rings); damping 0-1 (how fast the highs fade)\n\
              #   compressor ratio: 1 is off, 4 firm, 20 and up a limiter\n\
              #   sidechain: a compressor on the music that listens to the kick (play with --drums)\n\
              #   pump depth: 0 (off) to 1; release: the share of each cycle it takes to recover\n\
              #   pattern: x starts a pulse, - holds it through the step, . is a rest\n\n\
              [drive]\nshape = \"{}\"\namount = {}\n\n\
-             {eq}[compressor]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
+             {eq}[reverb]\nmix = {}\nsize = {}\ndamping = {}\npredelay_ms = {}\n\n\
+             [compressor]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
              [sidechain]\nthreshold_db = {}\nratio = {}\nattack_ms = {}\nrelease_ms = {}\nmakeup_db = {}\n\n\
              [pump]\nrate = \"{}\"\ndepth = {}\nrelease = {}\n\n\
              [gate]\nstep = \"{}\"\npattern = \"{}\"\n",
             crate::quiz::drive_name(self.drive.shape),
             self.drive.amount,
+            self.reverb.mix,
+            self.reverb.size,
+            self.reverb.damping,
+            self.reverb.predelay_ms,
             self.compressor.threshold_db,
             self.compressor.ratio,
             self.compressor.attack_ms,
@@ -172,6 +186,7 @@ mod tests {
                 BellBand { freq_hz: 400.0, gain_db: -4.0, q: 1.5 },
                 BellBand { freq_hz: 4000.0, gain_db: 2.5, q: 0.7 },
             ],
+            reverb: ReverbSettings { mix: 0.3, size: 0.8, damping: 0.6, predelay_ms: 20.0 },
             compressor: CompressorSettings {
                 threshold_db: -24.0,
                 ratio: 8.0,
