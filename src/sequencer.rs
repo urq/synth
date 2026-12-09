@@ -148,6 +148,77 @@ impl Pattern {
     }
 }
 
+impl Pattern {
+    /// A drum cell's velocity: 0 for nothing, else the hit's strength.
+    pub fn drum(&self, row: usize, step: usize) -> f32 {
+        self.drums[row][step]
+    }
+
+    /// Move a drum cell on: nothing → hit → accent → nothing.
+    pub fn cycle_drum(&mut self, row: usize, step: usize) {
+        let cell = &mut self.drums[row][step];
+        *cell = if *cell == 0.0 {
+            HIT
+        } else if *cell < ACCENT {
+            ACCENT
+        } else {
+            0.0
+        };
+    }
+
+    /// A drum row as pattern text, in groups of four steps when they divide
+    /// evenly: `"X... x... X... x..."`.
+    pub fn drum_row_text(&self, row: usize) -> String {
+        let cells = self.drums[row][..self.steps].iter().map(|&v| {
+            if v == 0.0 {
+                '.'
+            } else if v < ACCENT {
+                'x'
+            } else {
+                'X'
+            }
+        });
+        let mut out = String::new();
+        for (i, c) in cells.enumerate() {
+            if i > 0 && i.is_multiple_of(4) && self.steps.is_multiple_of(4) {
+                out.push(' ');
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    /// `text` (a pattern file) with its drum rows rewritten to this
+    /// pattern's: each row's value replaced in place, keeping the rest of
+    /// the line (and every comment and the notes row) as it was. A row the
+    /// file doesn't have yet is added at the end, if it has any hits.
+    pub fn rewrite_file(&self, text: &str) -> String {
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        for (row, &(name, _)) in DRUM_ROWS.iter().enumerate() {
+            let value = self.drum_row_text(row);
+            let is_row = |line: &str| {
+                line.trim_start().strip_prefix(name).is_some_and(|rest| rest.trim_start().starts_with('='))
+            };
+            match lines.iter_mut().find(|l| is_row(l)) {
+                Some(line) => {
+                    // Replace what's between the quotes after the `=`.
+                    let eq = line.find('=').unwrap();
+                    if let Some(open) = line[eq..].find('"').map(|i| eq + i)
+                        && let Some(close) = line[open + 1..].find('"').map(|i| open + 1 + i)
+                    {
+                        line.replace_range(open + 1..close, &value);
+                    }
+                }
+                None if self.drums[row][..self.steps].iter().any(|&v| v > 0.0) => {
+                    lines.push(format!("{name:<10} = \"{value}\""));
+                }
+                None => {}
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+}
+
 /// Where a sequencer's events go: drum hits and synth notes separately, since
 /// a low bass note and a drum can share a key number.
 pub trait Player {
@@ -379,6 +450,30 @@ clap = "x.""#)
         assert!(err(r#"notes = "A2 Q9""#).contains("\"Q9\""));
         assert!(err("").contains("empty"));
         assert!(err(r#"kik = "x""#).contains("kik"));
+    }
+
+    #[test]
+    fn clicking_a_cell_cycles_hit_accent_nothing() {
+        let mut p = Pattern::from_toml(r#"kick = "x...""#).unwrap();
+        p.cycle_drum(0, 1);
+        assert_eq!(p.drum(0, 1), HIT);
+        p.cycle_drum(0, 1);
+        assert_eq!(p.drum(0, 1), ACCENT);
+        p.cycle_drum(0, 1);
+        assert_eq!(p.drum(0, 1), 0.0);
+        assert_eq!(p.drum_row_text(0), "x...");
+    }
+
+    #[test]
+    fn rewriting_keeps_comments_notes_and_layout() {
+        let text = "# my groove\nkick  = \"X... x...\"  # four on the floor\nnotes = \"A1 - . . . . . .\"\n";
+        let mut p = Pattern::from_toml(text).unwrap();
+        p.cycle_drum(0, 2); // a kick on step 3
+        p.cycle_drum(2, 4); // and a clap, a row the file didn't have
+        let out = p.rewrite_file(text);
+        assert!(out.starts_with("# my groove\nkick  = \"X.x. x...\"  # four on the floor\nnotes"), "{out}");
+        assert!(out.contains("clap       = \".... x...\""), "{out}");
+        assert_eq!(Pattern::from_toml(&out).unwrap(), p, "it reads back as the same pattern");
     }
 
     #[test]

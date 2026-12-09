@@ -75,7 +75,7 @@ cargo run --release --bin synth -- play patches/bass.toml --upper patches/lead.t
 cargo run --release --bin synth -- play patches/bass.toml --pattern patterns/electro.toml --fx patches/sidechain_fx.toml
 ```
 
-Press **P** to start and stop. A pattern has one row per drum and one row of notes, one entry per step (see `patterns/` and `src/sequencer.rs`); edit and save it while it plays and it carries on from the same step. Render one to a file with `synth render patches/bass.toml --pattern patterns/electro.toml --bars 4 -o out/electro.wav` (add `--fx` for the effects).
+Press **P** to start and stop. With a pattern loaded, the window shows a **drum grid** where the piano usually is: a row per drum (kick, snare, clap, closed hat, open hat, marked by colour), a column per step. Click a cell to cycle it through nothing, hit and accent; you hear it on the next pass, and it's saved to the pattern file (comments and the notes row are kept). A pattern has one row per drum and one row of notes, one entry per step (see `patterns/` and `src/sequencer.rs`); edit and save it while it plays and it carries on from the same step. Render one to a file with `synth render patches/bass.toml --pattern patterns/electro.toml --bars 4 -o out/electro.wav` (add `--fx` for the effects).
 
 ## Patches
 

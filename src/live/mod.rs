@@ -181,11 +181,13 @@ pub fn run<A: AudioSource>(
         Panel::Patches { pattern, .. } => pattern.clone(),
         Panel::Playground(_) => None,
     };
-    let mut pattern_steps = 0;
+    // The pattern as last sent, kept here too so the drum grid can show
+    // and edit it.
+    let mut seq_pattern: Option<sequencer::Pattern> = None;
     if let Some(path) = &pattern_file {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let p = sequencer::Pattern::from_toml(&text).map_err(|e| anyhow::anyhow!("in {}: {e}", path.display()))?;
-        pattern_steps = p.steps;
+        seq_pattern = Some(p);
         let _ = to_audio.push(Command::Pattern(p));
     }
     let pattern_changes = pattern_file.as_deref().map(reload::watch).transpose()?;
@@ -275,6 +277,10 @@ pub fn run<A: AudioSource>(
                     "P: start or stop the pattern ({}). Edit and save it to change it as it plays.",
                     path.display()
                 );
+                println!(
+                    "The drum grid (where the piano usually is): a row per drum (kick, snare, clap, closed hat, open hat)."
+                );
+                println!("  Click a cell to cycle it: nothing → hit → accent. It saves to the pattern file.");
             }
             if fx_settings.sidechain.is_on() {
                 println!("The kick's sidechain is on (from the effects file): kicks duck the music. Hold = to hear without it.");
@@ -404,14 +410,31 @@ pub fn run<A: AudioSource>(
                 }
             }
 
-            // A fresh click on the grid edits a square, heard straight away
-            // if key 7 is held, and saved to the effects file if there is one.
+            // A fresh click, anywhere in the window.
             let mouse_down = window.get_mouse_down(MouseButton::Left);
-            if mouse_down
-                && !mouse_was_down
-                && let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard)
+            let click = if mouse_down && !mouse_was_down { window.get_mouse_pos(MouseMode::Discard) } else { None }
+                .filter(|&(x, y)| x >= 0.0 && y >= 0.0);
+            mouse_was_down = mouse_down;
+
+            // A click on the drum grid cycles a cell, sends the pattern (heard
+            // on the sequencer's next pass) and saves it to the pattern file.
+            if let Some((x, y)) = click
+                && let Some(p) = &mut seq_pattern
+                && let Some((row, step)) = drum_cell_at(x, y, p.steps)
+                && let Some(path) = &pattern_file
+            {
+                p.cycle_drum(row, step);
+                let _ = to_audio.push(Command::Pattern(*p));
+                let saved = std::fs::read_to_string(path).and_then(|text| std::fs::write(path, p.rewrite_file(&text)));
+                if let Err(e) = saved {
+                    eprintln!("couldn't save {}: {e}", path.display());
+                }
+            }
+
+            // A click on the gate grid edits a square, heard straight away if
+            // key 7 is held, and saved to the effects file if there is one.
+            if let Some((x, y)) = click
                 && (0.0..GRID_H as f32).contains(&y)
-                && x >= 0.0
             {
                 let n = grid.cells().len();
                 grid.click((x as usize * n / WIDTH).min(n - 1));
@@ -428,7 +451,6 @@ pub fn run<A: AudioSource>(
                     None => println!("gate pattern = \"{}\"", grid.text()),
                 }
             }
-            mouse_was_down = mouse_down;
 
             // Holding 9 bypasses the bus drive, to compare with and without.
             let bypass = down.contains(&Key::Key9);
@@ -464,8 +486,10 @@ pub fn run<A: AudioSource>(
                     .map_err(|e| e.to_string())
                     .and_then(|t| sequencer::Pattern::from_toml(&t))
                 {
+                    // Saving it ourselves after a click comes back here too, unchanged.
+                    Ok(p) if Some(p) == seq_pattern => {}
                     Ok(p) => {
-                        pattern_steps = p.steps;
+                        seq_pattern = Some(p);
                         let _ = to_audio.push(Command::Pattern(p));
                         println!("reloaded {}", path.display());
                     }
@@ -600,7 +624,10 @@ pub fn run<A: AudioSource>(
         let stuttering = match (pattern_file.is_some(), seq_step.load(Ordering::Relaxed)) {
             (false, _) => stuttering,
             (true, u32::MAX) => format!("■ PATTERN (P) · {stuttering}"),
-            (true, step) => format!("▶ STEP {}/{pattern_steps} · {stuttering}", step + 1),
+            (true, step) => {
+                let steps = seq_pattern.map_or(0, |p| p.steps);
+                format!("▶ STEP {}/{steps} · {stuttering}", step + 1)
+            }
         };
         let stuttering = match (fx_settings.sidechain.is_on(), sidechain_bypassed) {
             (true, true) => format!("SIDECHAIN BYPASSED (=) · {stuttering}"),
@@ -630,7 +657,14 @@ pub fn run<A: AudioSource>(
             });
             draw_grid(&mut pixels, grid.cells(), playhead);
         }
-        draw_keyboard(&mut pixels, &down);
+        // With a pattern, its drum grid takes the piano's place.
+        match &seq_pattern {
+            Some(p) => {
+                let step = seq_step.load(Ordering::Relaxed);
+                draw_drum_grid(&mut pixels, p, (step != u32::MAX).then_some(step as usize));
+            }
+            None => draw_keyboard(&mut pixels, &down),
+        }
         scope.drain(&mut from_audio);
         draw_scope(&mut pixels, scope.sweep());
         let newest = scope.newest(FFT_SIZE);
@@ -845,6 +879,64 @@ fn draw_buttons(pixels: &mut [u32], selected: usize) {
     }
 }
 
+/// Where the drum grid sits: in the piano's place.
+const DRUMS_TOP: usize = BUTTONS_H + 8;
+const DRUMS_BOTTOM: usize = PIANO_BOTTOM;
+/// Each drum row's colour (kick, snare, clap, closed hat, open hat), shown
+/// as a mark at the row's left end and in its hits.
+const DRUM_COLORS: [u32; 5] = [0xe85d5d, 0xf0a04b, 0xf2d15c, 0x6fcf6f, 0x4fc1c9];
+/// The mark's width, left of the first step.
+const DRUM_LABEL_W: usize = 10;
+
+/// The drum cell (row, step) at window position (x, y), if any.
+fn drum_cell_at(x: f32, y: f32, steps: usize) -> Option<(usize, usize)> {
+    let (x, y) = (x as usize, y as usize);
+    if !(DRUMS_TOP..DRUMS_BOTTOM).contains(&y) || !(DRUM_LABEL_W..WIDTH).contains(&x) || steps == 0 {
+        return None;
+    }
+    let row = (y - DRUMS_TOP) * DRUM_COLORS.len() / (DRUMS_BOTTOM - DRUMS_TOP);
+    let step = (x - DRUM_LABEL_W) * steps / (WIDTH - DRUM_LABEL_W);
+    Some((row, step.min(steps - 1)))
+}
+
+/// A colour scaled toward black: `amount` 1 is the colour, 0 black.
+fn dim(color: u32, amount: f32) -> u32 {
+    let channel = |shift: u32| ((((color >> shift) & 0xff) as f32 * amount) as u32) << shift;
+    channel(16) | channel(8) | channel(0)
+}
+
+/// The pattern's drums: a row per drum, a column per step. A hit is a
+/// smaller, dimmer block; an accent fills its cell in the row's full colour.
+/// Beats alternate in shade, and the step playing now is highlighted.
+fn draw_drum_grid(pixels: &mut [u32], pattern: &crate::sequencer::Pattern, playing: Option<usize>) {
+    let rows = DRUM_COLORS.len();
+    let row_h = (DRUMS_BOTTOM - DRUMS_TOP) / rows;
+    let cell_x = |i: usize| (i * (WIDTH - DRUM_LABEL_W)) / pattern.steps + DRUM_LABEL_W;
+    for (row, &color) in DRUM_COLORS.iter().enumerate() {
+        let (top, bottom) = (DRUMS_TOP + row * row_h + 1, DRUMS_TOP + (row + 1) * row_h - 1);
+        fill(pixels, 2, DRUM_LABEL_W - 2, top, bottom, color);
+        for step in 0..pattern.steps {
+            let (x0, x1) = (cell_x(step) + 1, cell_x(step + 1) - 1);
+            let here = playing == Some(step);
+            let slot = if here {
+                GRID
+            } else if (step / 4) % 2 == 0 {
+                PANEL
+            } else {
+                PANEL_ALT
+            };
+            fill(pixels, x0, x1, top, bottom, slot);
+            let v = pattern.drum(row, step);
+            if v > 0.0 {
+                let ink = if here { WHITE } else { color };
+                // An accent fills the cell; a plain hit is an inset, dimmer block.
+                let (inset, shade) = if v >= 1.0 { (0, ink) } else { ((bottom - top) / 5, dim(ink, 0.7)) };
+                fill(pixels, x0 + inset, x1 - inset, top + inset, bottom - inset, shade);
+            }
+        }
+    }
+}
+
 /// A tiny piano picture of the playing keys, lit while held.
 fn draw_keyboard(pixels: &mut [u32], down: &[Key]) {
     let whites = [Key::A, Key::S, Key::D, Key::F, Key::G, Key::H, Key::J, Key::K];
@@ -911,6 +1003,19 @@ fn draw_spectrum(pixels: &mut [u32], levels: &[f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicks_map_to_drum_cells() {
+        let row_h = (DRUMS_BOTTOM - DRUMS_TOP) as f32 / 5.0;
+        let step_w = (WIDTH - DRUM_LABEL_W) as f32 / 16.0;
+        let at =
+            |row: f32, step: f32| drum_cell_at(DRUM_LABEL_W as f32 + step * step_w, DRUMS_TOP as f32 + row * row_h, 16);
+        assert_eq!(at(0.5, 0.5), Some((0, 0)), "the kick's first step");
+        assert_eq!(at(4.5, 15.5), Some((4, 15)), "the open hat's last step");
+        assert_eq!(at(2.5, 4.5), Some((2, 4)));
+        assert_eq!(drum_cell_at(5.0, DRUMS_TOP as f32 + 3.0, 16), None, "the colour mark isn't a cell");
+        assert_eq!(drum_cell_at(100.0, DRUMS_BOTTOM as f32 + 1.0, 16), None, "below the grid is the scope");
+    }
 
     #[test]
     fn clicks_map_to_buttons() {
