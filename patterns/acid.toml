@@ -1,0 +1,14 @@
+# Acid house: a 303-style bass line with accents (!) and slides (~) over a
+# four-on-the-floor kick and off-beat hats.
+#   cargo run --release --bin synth -- play patches/acid.toml --pattern patterns/acid.toml --bpm 124
+# Press P to start. Try moving the ! and ~ marks: the same notes groove
+# completely differently.
+#
+# Drum rows: x a hit, X an accented hit, . nothing (spaces just group beats).
+# notes: a note name plays it, - holds it, . rests, C3+E3+G3 is a chord;
+#   after a note, ! accents it and ~ slides it into the next note.
+
+step = "1/16"
+kick       = "X... x... X... x..."
+closed_hat = "..x. ..x. ..x. ..xx"
+notes      = "A1 A1! A2~ G2   A1 . C2!~ D2   A1 A2! . A1~   C2 D2!~ A1 ."

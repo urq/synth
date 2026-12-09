@@ -1,0 +1,39 @@
+# Acid: a squelchy, TB-303-style bass. One saw into a resonant filter that
+# snaps open at every note and closes again, mono, with a short glide.
+# Accented notes (velocity) open the filter further: that's the squelch.
+# Made for the sequencer's accents (!) and slides (~):
+#   cargo run --release --bin synth -- play patches/acid.toml --pattern patterns/acid.toml --bpm 124
+# Press P to start. Then while it plays (hot-reload):
+#   resonance      0.6 rounder, 0.9 screaming
+#   cutoff_hz      the "acid knob": sweep it from 150 to 1200 over a minute
+#   glide_s        the slide time: 0.03 snappy, 0.15 lazy
+
+voice_mode = "mono"   # one note at a time: slides glide between them
+glide_s = 0.06        # about the 303's slide time
+velocity_to_filter = 1.0   # accents (harder notes) open the filter wider
+master_gain = 0.7
+
+[[oscs]]
+wave = "saw"          # the 303 also had a square; try it
+
+[filter]
+cutoff_hz = 300
+resonance = 0.78
+key_tracking = 0.3
+env_amount_hz = 2400  # each note's filter snap
+
+[filter_env]
+attack_s = 0.002
+decay_s = 0.2
+sustain = 0.0
+release_s = 0.1
+
+[amp_env]
+attack_s = 0.002
+decay_s = 0.3
+sustain = 0.6
+release_s = 0.05
+
+[drive]
+shape = "soft"
+amount = 1.5          # a little grit

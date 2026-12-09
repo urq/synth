@@ -871,6 +871,42 @@ fn groups() -> Vec<Group> {
                 ],
             },
             Term {
+                name: "accent and slide (303)",
+                means: "The two switches on each step of Roland's TB-303, and most of acid house's sound. An accent \
+                        plays a note harder: louder, and with the filter snapping wider, a squelchy 'yow'. A slide \
+                        holds a note into the next, and a mono synth glides between them without restarting: one \
+                        rubbery gesture instead of two notes. In a pattern, ! accents a note and ~ slides it.",
+                listen: "The same notes on patches/acid.toml, three ways: plain, every note alike; with accents, \
+                         some notes jumping out brighter; with accents and slides, the line turning liquid. The code \
+                         is the pattern file.",
+                notes: &[],
+                tail_s: 0.0,
+                view: View::Wave,
+                sounds: vec![
+                    pattern_sound(
+                        "plain",
+                        "patches/acid.toml",
+                        r#"kick       = "X... x... X... x..."
+                           closed_hat = "..x. ..x. ..x. ..xx"
+                           notes      = "A1 A1 A2 G2   A1 . C2 D2   A1 A2 . A1   C2 D2 A1 .""#,
+                    ),
+                    pattern_sound(
+                        "with accents (!)",
+                        "patches/acid.toml",
+                        r#"kick       = "X... x... X... x..."
+                           closed_hat = "..x. ..x. ..x. ..xx"
+                           notes      = "A1 A1! A2 G2   A1 . C2! D2   A1 A2! . A1   C2 D2! A1 .""#,
+                    ),
+                    pattern_sound(
+                        "with accents and slides (~)",
+                        "patches/acid.toml",
+                        r#"kick       = "X... x... X... x..."
+                           closed_hat = "..x. ..x. ..x. ..xx"
+                           notes      = "A1 A1! A2~ G2   A1 . C2!~ D2   A1 A2! . A1~   C2 D2!~ A1 .""#,
+                    ),
+                ],
+            },
+            Term {
                 name: "self-oscillation",
                 means: "Turn the resonance far enough and the filter rings on its own, producing a pure, whistling \
                         tone even with almost no input. Players use it as an extra oscillator.",

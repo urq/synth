@@ -251,6 +251,28 @@ mod event_tests {
     }
 
     #[test]
+    fn a_slide_glides_without_a_gap_on_a_mono_patch() {
+        use crate::fx::settings::FxSettings;
+        use crate::sequencer::Pattern;
+        let rate = 48_000.0;
+        let acid = Patch::from_toml(include_str!("../patches/acid.toml")).unwrap().clamped();
+        let render = |notes: &str| {
+            let p = Pattern::from_toml(&format!("notes = \"{notes}\"")).unwrap();
+            render_pattern(&acid, p, &FxSettings::default(), 120.0, 1, rate)
+        };
+        // The quietest moment around the boundary between the two notes
+        // (a sixteenth is 6000 samples; the effects add a few ms of delay).
+        let dip = |s: &[f32]| {
+            let window = &s[5000..7000];
+            let rms = |w: &[f32]| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt();
+            window.chunks(240).map(rms).fold(f32::MAX, f32::min)
+        };
+        let (separate, slid) =
+            (dip(&render("A2 C3 . . . . . . . . . . . . . .")), dip(&render("A2~ C3 . . . . . . . . . . . . . .")));
+        assert!(slid > separate * 3.0, "with a slide the sound carries on: {slid:.4} vs {separate:.4}");
+    }
+
+    #[test]
     fn render_events_stops_at_the_tail_cap() {
         let mut e = Engine::new(PreparedPatch::new(&Patch::default()), 1000.0);
         let events = [TimedEvent { time_s: 0.0, event: NoteEvent::On { key: 60, velocity: 1.0 } }];

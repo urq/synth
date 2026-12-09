@@ -26,6 +26,24 @@
 //! (unless the next step holds it), so repeated notes are heard as separate
 //! notes rather than one long one. Rows left out, or left empty, are silent.
 //!
+//! ## Accent and slide: the TB-303's two switches
+//!
+//! Roland's TB-303 bass machine (1981) was a flop as a bass guitar
+//! replacement, until Chicago producers turned its resonance up and invented
+//! acid house. Each of its steps had two switches, and they're most of its
+//! sound. Here they're marks after a note:
+//!
+//! - **`!` accent**: the note plays harder. Louder, and on a patch whose
+//!   filter follows velocity (`velocity_to_filter`), brighter and more
+//!   squelchy: the "yow" that jumps out of an acid line.
+//! - **`~` slide**: the note doesn't stop early. The next note starts before
+//!   this one lets go, so they overlap, and a mono patch then **glides** up
+//!   or down into it (taking its `glide_s` to get there) without restarting
+//!   its envelopes: one rubbery, liquid gesture instead of two notes. A
+//!   slide also works on a hold (`-~`), to slide out of a long note.
+//!
+//! `A1!~` is an accented note that slides into the next.
+//!
 //! The sequencer runs on the audio thread, so every hit lands on its exact
 //! sample, and it counts steps with a fractional part (like the gate), so
 //! it never drifts from the tempo however long it plays.
@@ -42,6 +60,9 @@ const NOTE_LENGTH: f64 = 0.85;
 /// Velocity of a plain hit and an accented one.
 const HIT: f32 = 0.75;
 const ACCENT: f32 = 1.0;
+/// Velocity of a plain note; accented notes play at [`ACCENT`]. Lower than a
+/// drum hit, so an accent stands out the way it does on a 303.
+const NOTE: f32 = 0.6;
 
 /// The drum rows, in order, with the General MIDI key each plays (see
 /// [`crate::drums::Drum::for_key`]).
@@ -52,12 +73,25 @@ pub const DRUM_ROWS: [(&str, u8); 5] =
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum NoteStep {
     Rest,
-    Hold,
-    /// Start these keys (the first `n` of them).
+    /// Keep the note going; `slide` into the next note at the end.
+    Hold {
+        slide: bool,
+    },
+    /// Start these keys (the first `n` of them), accented or not, sliding
+    /// into the next note or not.
     Play {
         keys: [u8; MAX_CHORD],
         n: usize,
+        accent: bool,
+        slide: bool,
     },
+}
+
+impl NoteStep {
+    /// Whether this step slides into the next.
+    fn slides(self) -> bool {
+        matches!(self, NoteStep::Hold { slide: true } | NoteStep::Play { slide: true, .. })
+    }
 }
 
 /// A parsed pattern. Fixed-size, so it can travel to the audio thread
@@ -122,13 +156,23 @@ impl Pattern {
         }
 
         let mut notes = [NoteStep::Rest; MAX_STEPS];
-        for (i, &w) in words.iter().enumerate() {
+        for (i, &word) in words.iter().enumerate() {
+            // The marks after a word, in either order: ! accent, ~ slide.
+            let w = word.trim_end_matches(['!', '~']);
+            let marks = &word[w.len()..];
+            let (accent, slide) = (marks.contains('!'), marks.contains('~'));
             notes[i] = match w {
+                "." if accent || slide => {
+                    return Err(format!("notes step {}: a rest can't be accented or slide", i + 1));
+                }
                 "." => NoteStep::Rest,
                 "-" if i == 0 || notes[i - 1] == NoteStep::Rest => {
                     return Err(format!("notes step {}: a - with no note before it to hold", i + 1));
                 }
-                "-" => NoteStep::Hold,
+                "-" if accent => {
+                    return Err(format!("notes step {}: a hold can't be accented (accent the note it holds)", i + 1));
+                }
+                "-" => NoteStep::Hold { slide },
                 chord => {
                     let mut keys = [0; MAX_CHORD];
                     let names: Vec<&str> = chord.split('+').collect();
@@ -140,7 +184,7 @@ impl Pattern {
                             format!("notes step {}: {name:?} isn't a note name like A1 or C#3", i + 1)
                         })?;
                     }
-                    NoteStep::Play { keys, n: names.len() }
+                    NoteStep::Play { keys, n: names.len(), accent, slide }
                 }
             };
         }
@@ -316,12 +360,13 @@ impl Sequencer {
                 }
             }
             match p.notes[step] {
-                NoteStep::Play { keys, n } => {
-                    // Notes still sounding here (the same chord struck again
-                    // straight after a hold) come up after the new ones go
-                    // down, so nothing drops out between them.
+                NoteStep::Play { keys, n, accent, .. } => {
+                    // Notes still sounding here (slid into from the step
+                    // before) come up after the new ones go down, so the two
+                    // overlap: a mono patch glides instead of restarting.
+                    let velocity = if accent { ACCENT } else { NOTE };
                     for &key in &keys[..n] {
-                        out.note(NoteEvent::On { key, velocity: HIT });
+                        out.note(NoteEvent::On { key, velocity });
                     }
                     let old = (self.held, self.held_n);
                     self.held = keys;
@@ -333,12 +378,13 @@ impl Sequencer {
                     }
                 }
                 NoteStep::Rest => self.release(out),
-                NoteStep::Hold => {}
+                NoteStep::Hold { .. } => {}
             }
         }
-        // Let go a little before the step ends, unless the next step holds.
-        let next_holds = p.notes[(step + 1) % p.steps] == NoteStep::Hold;
-        if self.held_n > 0 && !next_holds && frac >= NOTE_LENGTH {
+        // Let go a little before the step ends, unless the next step holds
+        // the note, or this step slides into the next.
+        let next_holds = matches!(p.notes[(step + 1) % p.steps], NoteStep::Hold { .. });
+        if self.held_n > 0 && !next_holds && !p.notes[step].slides() && frac >= NOTE_LENGTH {
             self.release(out);
         }
         self.position += self.per_sample;
@@ -426,6 +472,52 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_overlaps_the_next_note() {
+        let log = run(r#"notes = "A2~ C3 . .""#, 4 * STEP);
+        let (a2, c3) = (key_from_name("A2").unwrap(), key_from_name("C3").unwrap());
+        let off_a2 = log.iter().position(|(_, s)| *s == format!("off {a2}")).unwrap();
+        let on_c3 = log.iter().position(|(_, s)| *s == format!("on {c3}")).unwrap();
+        assert_eq!(log[off_a2].0, STEP, "A2 is held right up to C3, not let go early");
+        assert!(on_c3 < off_a2, "C3 goes down before A2 comes up: they overlap");
+    }
+
+    #[test]
+    fn a_slide_from_a_hold_overlaps_too() {
+        let log = run(r#"notes = "A2 -~ C3 .""#, 4 * STEP);
+        let a2 = key_from_name("A2").unwrap();
+        let off = log.iter().find(|(_, s)| *s == format!("off {a2}")).unwrap().0;
+        assert_eq!(off, 2 * STEP);
+    }
+
+    #[test]
+    fn accents_play_harder() {
+        let mut seq = Sequencer::new(RATE, 120.0);
+        seq.set_pattern(Pattern::from_toml(r#"notes = "A2 A2! . .""#).unwrap());
+        seq.start();
+        struct Velocities(Vec<f32>);
+        impl Player for Velocities {
+            fn drum(&mut self, _: u8, _: f32) {}
+            fn note(&mut self, ev: NoteEvent) {
+                if let NoteEvent::On { velocity, .. } = ev {
+                    self.0.push(velocity);
+                }
+            }
+        }
+        let mut v = Velocities(Vec::new());
+        for _ in 0..2 * STEP {
+            seq.tick(&mut v);
+        }
+        assert_eq!(v.0, vec![NOTE, ACCENT]);
+    }
+
+    #[test]
+    fn marks_in_the_wrong_place_say_why() {
+        assert!(Pattern::from_toml(r#"notes = "A2 .~""#).unwrap_err().contains("rest"));
+        assert!(Pattern::from_toml(r#"notes = "A2 -!""#).unwrap_err().contains("hold can't be accented"));
+        assert!(Pattern::from_toml(r#"notes = "A2~! C3""#).is_ok(), "marks in either order");
+    }
+
+    #[test]
     fn stopping_lets_go_of_held_notes() {
         let mut seq = Sequencer::new(RATE, 120.0);
         seq.set_pattern(Pattern::from_toml(r#"notes = "A2 - - -""#).unwrap());
@@ -481,6 +573,7 @@ clap = "x.""#)
         for (name, text) in [
             ("electro.toml", include_str!("../patterns/electro.toml")),
             ("glitch.toml", include_str!("../patterns/glitch.toml")),
+            ("acid.toml", include_str!("../patterns/acid.toml")),
         ] {
             Pattern::from_toml(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
